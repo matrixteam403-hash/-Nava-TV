@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>Nava TV 1.3.1 — پیش‌نمایش تب Apps (چیدمان اصلاح‌شده)</title>
+<style>
+  :root{color-scheme:dark}
+  body{margin:0;background:#0e0f1a;color:#e9e9f5;font-family:Tahoma,Segoe UI,sans-serif;padding:26px}
+  h1{font-size:19px;margin:0 0 4px}
+  p.sub{color:#9aa0c4;font-size:13px;margin:0 0 20px}
+  .card{background:#151627;border:1px solid #262a45;border-radius:16px;padding:14px;max-width:700px}
+  .card h2{font-size:13px;color:#aab1e0;margin:2px 0 10px;font-weight:600}
+  canvas{width:660px;height:371px;border-radius:10px;display:block;background:#17182a}
+  .legend{font-size:12px;color:#8f95bb;margin-top:10px;line-height:1.9}
+  b{color:#c8cdfa}
+</style>
+</head>
+<body>
+<h1>Nava TV 1.3.1 — تب «Apps» اصلاح‌شده</h1>
+<p class="sub">همه‌چیز داخل صفحهٔ 1100×619 است: ۵ دکمه × 181px + فاصله = 1049px &nbsp;|&nbsp; گرید ۹ ستونی با ناوبری چهارجهته</p>
+
+<div class="card">
+  <h2>فوکوس روی دکمه‌ها (بالا) — DOWN می‌رود داخل گرید</h2>
+  <canvas id="c1" width="1100" height="619"></canvas>
+  <div class="legend">
+    <b>چپ/راست:</b> بین ۵ دکمه جابه‌جا می‌شوی &nbsp;•&nbsp; <b>OK:</b> اجرای دکمه &nbsp;•&nbsp; <b>DOWN:</b> ورود به گرید پایین<br>
+    <b>داخل گرید:</b> چپ/راست + بالا/پایین کامل کار می‌کند؛ <b>UP از ردیف اول</b> برمی‌گردد به دکمه‌ها؛ <b>OK روی اپ</b> برمی‌گردد به دکمه‌ها
+  </div>
+</div>
+
+<div class="card" style="margin-top:18px">
+  <h2>فوکوس داخل گرید (پایین)</h2>
+  <canvas id="c2" width="1100" height="619"></canvas>
+</div>
+
+<script>
+function rr(x,c,s){
+  x.beginPath();
+  x.moveTo(c.x+s.r,c.y);
+  x.arcTo(c.x+c.w,c.y,c.x+c.w,c.y+c.h,s.r);
+  x.arcTo(c.x+c.w,c.y+c.h,c.x,c.y+c.h,s.r);
+  x.arcTo(c.x,c.y+c.h,c.x,c.y,s.r);
+  x.arcTo(c.x,c.y,c.x+c.w,c.y,s.r);
+  x.closePath(); x.fillStyle=s.f; x.fill();
+  if(s.stroke){x.strokeStyle=s.stroke;x.lineWidth=s.lw||1.2;x.stroke();}
+}
+function txt(x,t,px,py,size,color,weight){
+  x.font=(weight||'500')+" "+size+"px Tahoma,'Segoe UI',sans-serif";
+  x.fillStyle=color; x.fillText(t,px,py);
+}
+function base(x){
+  x.fillStyle='#EAF1F0F9'.slice(0,7); // ignore, we paint solid below
+  x.fillStyle='#E9EAF4'; x.fillRect(0,0,1100,619);
+  // header
+  txt(x,'Apps',69,68,31,'#1D202D','700');
+  txt(x,'37 installed',166,68,13,'#53576D');
+  txt(x,'Back to Home',956,66,13,'#53576D','600');
+  // hero
+  rr(x,{x:69,y:96,w:118,h:118,r:30},{f:'#141419'});
+  x.textAlign='center'; txt(x,'N',69+59,96+88,86,'#E50914','700'); x.textAlign='left';
+  txt(x,'MOVIES & TV',216,120,11,'#444EC3','700');
+  txt(x,'Netflix',214,156,32,'#1D202D','700');
+  txt(x,'Series, films and documentaries you can watch anytime.',216,180,13,'#53576D');
+  txt(x,'com.netflix.ninja',216,198,10,'#53576D');
+  // buttons
+  const acts=['Open','Clear cache','Clear all data','Uninstall','Cancel'];
+  acts.forEach((a,i)=>{
+    const px=69+i*193, py=236, w=181, h=38;
+    if(i===0) rr(x,{x:px,y:py,w,h,r:19},{f:'#1D202D'});
+    else rr(x,{x:px,y:py,w,h,r:19},{f:'#FFFFFF',stroke:'#C6C8D9',lw:1.2});
+    x.textAlign='center';
+    txt(x,a,px+w/2,py+24,12, i===0 ? '#FFFFFF' : (i===3 ? '#B23A48' : '#1D202D'),'700');
+    x.textAlign='left';
+  });
+  txt(x,'OK picks the action  ·  DOWN enters the app grid  ·  OK on an app returns here',69,296,9,'#53576D');
+  txt(x,'All apps',69,322,16,'#1D202D','700');
+  txt(x,'37 apps',129,322,11,'#53576D');
+  // grid: 9 cols x 2 rows, x=69+(i%9)*110, y=334+(i/9)*130, icon 90
+  const names=['Netflix','YouTube','Prime Video','Disney+','Hulu','Stremio','Plex','Spotify','Shahid','OSN','IPTV','VLC','Kodi','Twitch','HBO Max','Apple TV','Play Store','Files'];
+  names.forEach((n,i)=>{
+    const px=69+(i%9)*110, py=334+Math.floor(i/9)*130;
+    rr(x,{x:px,y:py,w:90,h:90,r:23},{f:'#252744'});
+    x.textAlign='center';
+    txt(x,n[0].toUpperCase(),px+45,py+58,42,'#F1F1FC','700');
+    txt(x,n,px+45,py+106,11,'#1D202D','600');
+    x.textAlign='left';
+  });
+  return {names};
+}
+function focusRing(x,px,py,w,h,r){
+  x.strokeStyle='#4857CB'; x.lineWidth=2.2;
+  rr(x,{x:px-2,y:py-2,w:w+4,h:h+4,r:r+2},{f:'transparent'});
+}
+// canvas 1: action bar focused on "Clear cache"
+(function(){
+  const cv=document.getElementById('c1'), x=cv.getContext('2d');
+  base(x);
+  focusRing(x,69+1*193,236-0,181,38,19);
+})();
+// canvas 2: grid focused on 2nd row item (index 10)
+(function(){
+  const cv=document.getElementById('c2'), x=cv.getContext('2d');
+  base(x);
+  const px=69+(10%9)*110, py=334+Math.floor(10/9)*130;
+  focusRing(x,px,py,90,90,23);
+})();
+</script>
+</body>
+</html>

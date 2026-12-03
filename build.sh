@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+#
+# Nava TV build script — Gradle-free (javac + d8 + aapt2 + apksigner)
+#
+#  ⚠️ SIGNING KEY = UPDATE COMPATIBILITY
+#  The keystore now lives in  signing/nava.keystore  (NOT in build/, which is disposable).
+#  Keep that file forever: an APK signed with a different key cannot install over
+#  an existing install (INSTALL_FAILED_UPDATE_INCOMPATIBLE).
+#  Override the location with NAVA_KEYSTORE=/abs/path/nava.keystore
+#
 set -euo pipefail
 cd "$(dirname "$0")"
 sdk="${NAVA_BUILD_TOOLS:-$HOME/.local/share/nava-build}"
@@ -9,15 +18,29 @@ jdk="${java_bin[0]}"
 export PATH="$jdk:$PATH"
 android_jar="${platform[0]}"
 tools="$(dirname "${build_tools[0]}")"
+
+# stable signing key — created once, reused for every release
+keystore="${NAVA_KEYSTORE:-signing/nava.keystore}"
+mkdir -p "$(dirname "$keystore")"
+if [ ! -f "$keystore" ]; then
+  "$jdk/keytool" -genkeypair -keystore "$keystore" -storepass android -keypass android \
+    -alias nava -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Nava TV'
+  printf '%s\n' "Generated a NEW signing key at $keystore" \
+    "Back it up now — future updates MUST be signed with this exact key." >&2
+fi
+# migrate a legacy key from build/ so existing installs keep updating
+if [ ! -f "$keystore" ] && [ -f build/nava.keystore ]; then
+  cp build/nava.keystore "$keystore"
+fi
+
 rm -rf build/classes build/dex
 mkdir -p build/classes build/dex
-"$jdk/javac" --release 8 -classpath "$android_jar" -d build/classes src/tv/nava/home/MainActivity.java
+"$jdk/javac" --release 8 -encoding UTF-8 -classpath "$android_jar" -d build/classes src/tv/nava/home/MainActivity.java
 "$jdk/jar" cf build/classes.jar -C build/classes .
 "$jdk/java" -cp "$sdk/r8.jar" com.android.tools.r8.D8 --lib "$android_jar" --min-api 26 --output build/dex build/classes.jar
 "$tools/aapt2" link -o build/unsigned.apk --manifest AndroidManifest.xml -A assets -I "$android_jar"
 "$jdk/jar" uf build/unsigned.apk -C build/dex classes.dex
 "$tools/zipalign" -f 4 build/unsigned.apk build/aligned.apk
-if [ ! -f build/nava.keystore ]; then
-  "$jdk/keytool" -genkeypair -keystore build/nava.keystore -storepass android -keypass android -alias nava -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Nava TV'
-fi
-JAVA_HOME="$(dirname "$jdk")" "$tools/apksigner" sign --ks build/nava.keystore --ks-pass pass:android --out build/nava-tv.apk build/aligned.apk
+JAVA_HOME="$(dirname "$jdk")" "$tools/apksigner" sign --ks "$keystore" --ks-pass pass:android --out build/nava-tv.apk build/aligned.apk
+echo "Signed with: $keystore"
+"$tools/apksigner" verify --print-certs build/nava-tv.apk | grep -E "SHA-256|DN:"

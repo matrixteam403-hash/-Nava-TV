@@ -1,6 +1,6 @@
 # Nava TV
 
-Nava TV is a remote-first Android TV Home launcher. It includes an installed-app catalog, favorites, an on-screen search keyboard, light and dark appearance, and a Quick Settings panel with live volume feedback.
+Nava TV is a remote-first Android TV Home launcher. It includes an installed-app catalog, favorites, an on-screen search keyboard with an English, Russian, and **Persian** layout, light and dark appearance, a Quick Settings panel with live volume feedback and an in-launcher volume bar, and an **Apps** screen for opening, clearing, or uninstalling installed apps.
 
 ## Screenshots
 

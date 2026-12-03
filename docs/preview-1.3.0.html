@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>Nava TV 1.3.0 — پیش‌نمایش صفحه‌های جدید</title>
+<style>
+  :root{color-scheme:dark}
+  body{margin:0;background:#0e0f1a;color:#e9e9f5;font-family:Tahoma,Segoe UI,sans-serif;padding:28px}
+  h1{font-size:20px;margin:0 0 4px}
+  p.sub{color:#9aa0c4;font-size:13px;margin:0 0 22px}
+  .wrap{display:flex;flex-wrap:wrap;gap:26px}
+  .card{background:#151627;border:1px solid #262a45;border-radius:16px;padding:14px}
+  .card h2{font-size:13px;color:#aab1e0;margin:2px 0 10px;font-weight:600}
+  canvas{width:660px;height:371px;border-radius:10px;display:block;background:#17182a}
+  .note{font-size:12px;color:#8f95bb;margin-top:8px;line-height:1.7}
+  code{background:#1e2340;padding:1px 6px;border-radius:5px;color:#c8cdfa;font-size:11px}
+</style>
+</head>
+<body>
+<h1>Nava TV 1.3.0 — پیش‌نمایش صفحه‌های جدید</h1>
+<p class="sub">رندر شبیه‌سازی‌شده با همان مختصات 1100×619 و رنگ‌های کد اصلی (فقط برای بازبینی چیدمان؛ اپلیکیشن واقعی همین را روی TV می‌کشد)</p>
+
+<div class="wrap">
+  <div class="card">
+    <h2>۱) تب جدید «Apps» — مدیریت اپ‌ها (open / clear cache / clear all data / uninstall)</h2>
+    <canvas id="c1" width="1100" height="619"></canvas>
+    <div class="note">دکمه‌ها با ←/→ انتخاب می‌شوند، گرید با ۴ جهت، BACK برمی‌گردد. دکمهٔ فعال = فیلِ تیره.</div>
+  </div>
+  <div class="card">
+    <h2>۲) کیبورد سرچ با حالت فارسی (دکمهٔ MODE: EN → RU → SYM → FA)</h2>
+    <canvas id="c2" width="1100" height="619"></canvas>
+    <div class="note">حروف فارسی مستقیم تایپ می‌شوند؛ <code>&lt;&lt;</code> دو کاراکتر آخر را پاک می‌کند.</div>
+  </div>
+</div>
+
+<script>
+const FA = ["ضصثقفغعهخح","شسیبلاتنمک","ظطزرذدپوژ","گچیآأئءؤ "];
+const tiles = ["Wi-Fi","Region","Language","Appearance","Cursor","Screensaver","Playlist","Sound","About","Power"];
+
+function setup(id){
+  const cv=document.getElementById(id), x=cv.getContext('2d');
+  const W=1100,H=619, dpr=1;
+  return {cv,x,W,H};
+}
+function rr(x,c,s){
+  // rounded rect helper
+  x.beginPath();
+  x.moveTo(c.x+s.r,c.y);
+  x.arcTo(c.x+c.w,c.y,c.x+c.w,c.y+c.h,s.r);
+  x.arcTo(c.x+c.w,c.y+c.h,c.x,c.y+c.h,s.r);
+  x.arcTo(c.x,c.y+c.h,c.x,c.y,s.r);
+  x.arcTo(c.x,c.y,c.x+c.w,c.y,s.r);
+  x.closePath(); x.fillStyle=s.f; x.fill();
+  if(s.stroke){x.strokeStyle=s.stroke;x.lineWidth=s.lw||1.2;x.stroke();}
+}
+function txt(x,t,px,py,size,color,weight){
+  x.font=(weight||'500')+" "+size+"px Tahoma, 'Segoe UI', sans-serif";
+  x.fillStyle=color; x.textBaseline='alphabetic'; x.fillText(t,px,py);
+}
+function icon(x,px,py,size,label,color){
+  rr(x,{x:px,y:py,w:size,h:size},{f:'#252744',r:size*0.25});
+  txt(x,label[0].toUpperCase(),px+size/2,py+size*0.68,size*0.5,color,'700');
+  x.textAlign='center'; x.textAlign='left';
+}
+
+/* ---------- Screen 1: Manage ---------- */
+(function(){
+  const {cv,x,W,H}=setup('c1');
+  x.fillStyle='#252642'; x.fillRect(0,0,W,H);
+  txt(x,'Apps',69,78,31,'#F1F1FC','700');
+  txt(x,'37 installed',166,68,13,'#BCBED9');
+  txt(x,'Back to Home',947,66,13,'#BCBED9','600');
+
+  // hero app
+  rr(x,{x:69,y:101,w:123,h:123,r:31},{f:'#141419'});
+  txt(x,'N',69+61,101+96,96,'#E50914','700'); x.textAlign='center'; x.fillText('N',69+61,101+96); x.textAlign='left';
+  txt(x,'MOVIES & TV',218,130,11,'#AFB9FF','700');
+  txt(x,'Netflix',216,169,36,'#F1F1FC','700');
+  txt(x,'Open, wipe, or remove this app right here',218,195,13,'#BCBED9');
+
+  // action bar  x = 574 + i*154, w = 142, h = 38 at y=96
+  const acts=['Open','Clear cache','Clear all data','Uninstall','Cancel'];
+  acts.forEach((a,i)=>{
+    const px=574+i*154, py=96, w=142, h=38;
+    if(i===0) rr(x,{x:px,y:py,w,h,r:19},{f:'#F1F1FC'});
+    else rr(x,{x:px,y:py,w,h,r:19},{f:'#34354E',stroke:'#626D94',lw:1.2});
+    x.textAlign='center';
+    txt(x,a,px+w/2,py+24,11,i===0?'#202134':'#F1F1FC','700');
+    x.textAlign='left';
+    if(i===1){ // focus ring on "Clear cache"
+      x.strokeStyle='#AFB9FF'; x.lineWidth=2.2;
+      rr(x,{x:px-2,y:py-2,w:w+4,h:h+4,r:21},{f:'transparent'});
+    }
+  });
+
+  // hint bar
+  rr(x,{x:69,y:222,w:604,h:26,r:8},{f:'#3A3B57'});
+  x.textAlign='center';
+  txt(x,'Clear cache and data are attempted in-place, with a protected fallback to App info.',371,239,9,'#BCBED9');
+  x.textAlign='left';
+
+  // grid
+  txt(x,'Apps',69,275,16,'#F1F1FC','700');
+  const names=['Netflix','YouTube','Prime Video','Disney+','Hulu','Stremio','Plex','Spotify','Shahid','OSN','IPTV','VLC','Kodi','Twitch','HBO','Apple TV','Play Store','Files','Puffin','Tubi'];
+  names.forEach((n,i)=>{
+    const px=69+(i%10)*58, py=300+Math.floor(i/10)*100;
+    icon(x,px,py,46,n,'#F1F1FC');
+    x.textAlign='center';
+    txt(x,n,px+23,py+62,9,'#F1F1FC','500');
+    x.textAlign='left';
+    if(i===1){
+      x.strokeStyle='#8FA1FF'; x.lineWidth=2;
+      rr(x,{x:px-2,y:py-2,w:50,h:50,r:14},{f:'transparent'});
+    }
+  });
+})();
+
+/* ---------- Screen 2: Search with FA keyboard ---------- */
+(function(){
+  const {cv,x,W,H}=setup('c2');
+  x.fillStyle='#1a1b2e'; x.fillRect(0,0,W,H);
+  // dim home behind
+  x.fillStyle='rgba(13,16,39,0.4)'; x.fillRect(0,0,W,H);
+
+  function panel(y,h){ rr(x,{x:252,y:y,w:596,h:h,r:18},{f:'#262a45',stroke:'#6773AA',lw:1.2}); }
+
+  // search field
+  panel(61,55);
+  txt(x,'⌕',274,104,22,'#F1F1FC','700');
+  txt(x,'سریال',302,102,19,'#F1F1FC','600');
+  rr(x,{x:795,y:80,w:35,h:18,r:5},{f:'#4B5578'});
+  x.textAlign='center'; txt(x,'Back',812.5,92,8,'#BCBED9','700'); x.textAlign='left';
+
+  // results
+  panel(125,232);
+  txt(x,'R E S U L T S',271,148,8,'#BCBED9','700');
+  const res=[['Shahid','Open Shahid','Opens the installed TV app'],['Persian IPTV','Open Persian IPTV','Opens the installed TV app'],['Search the web for «سریال»','','Opens in the browser']];
+  res.forEach((r,i)=>{
+    const py=162+i*48;
+    rr(x,{x:267,y:py,w:64,h:34,r:8},{f: i===2 ? '#35b7d6' : '#252744'});
+    x.textAlign='center'; txt(x, i===2?'◎':r[0][0],299,py+24,17,i===2?'#FFFFFF':'#F1F1FC','700'); x.textAlign='left';
+    txt(x,r[0],344,py+15,14,'#F1F1FC','700');
+    if(r[1]) txt(x,r[1],344,py+29,10,'#BCBED9');
+    else txt(x,r[2],344,py+29,10,'#BCBED9');
+    if(i===0){ x.strokeStyle='#8FA1FF'; x.lineWidth=1.8; rr(x,{x:263,y:py-4,w:576,h:44,r:12},{f:'transparent'}); }
+  });
+
+  // keyboard
+  panel(368,222);
+  const keys=FA;
+  keys.forEach((row,r)=>{
+    for(let k=0;k<row.length;k++){
+      const px=263+k*58.1, py=378+r*41.4;
+      rr(x,{x:px,y:py,w:52.5,h:36,r:9},{f:'#3B4066'});
+      x.textAlign='center';
+      txt(x,row[k],px+26.25,py+25,15,'#F1F1FC','600');
+      x.textAlign='left';
+      if(r===1 && k===4){ x.strokeStyle='#AFB9FF'; x.lineWidth=2; rr(x,{x:px-1.5,y:py-1.5,w:55.5,h:39,r:10},{f:'transparent'}); }
+    }
+  });
+  // action bar y = 378 + 4*41.4 = 543.6
+  const widths=[79,79,79,126,79,105], acts=['⇧','FA','<<','Space','⌫','Done'];
+  let px=263;
+  acts.forEach((a,i)=>{
+    const py=378+4*41.4, w=widths[i];
+    rr(x,{x:px,y:py,w:w,h:36,r:9},{f: i===5 ? '#F1F1FC' : '#3B4066'});
+    x.textAlign='center';
+    txt(x,a,px+w/2,py+24,12,i===5?'#222540':'#F1F1FC','700');
+    x.textAlign='left';
+    px+=w+5.6;
+  });
+})();
+</script>
+</body>
+</html>

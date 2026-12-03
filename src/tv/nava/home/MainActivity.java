@@ -24,6 +24,7 @@ import java.util.*;
 
 public final class MainActivity extends Activity {
     private final List<App> apps = new ArrayList<>();
+    private final java.util.Map<String, Drawable> iconCache = new java.util.HashMap<>();
     private final List<String> favorites = new ArrayList<>();
     private SharedPreferences prefs;
     private Home home;
@@ -32,11 +33,13 @@ public final class MainActivity extends Activity {
         final String label, pkg;
         final Drawable icon;
         final Intent launch;
-        App(String label, String pkg, Drawable icon, Intent launch) {
+        final boolean system;
+        App(String label, String pkg, Drawable icon, Intent launch, boolean system) {
             this.label = label;
             this.pkg = pkg;
             this.icon = icon;
             this.launch = launch;
+            this.system = system;
         }
     }
 
@@ -62,19 +65,32 @@ public final class MainActivity extends Activity {
                 if (pkg.equals(getPackageName()) || pkg.equals("com.gathin.tvhome") || !seen.add(pkg)) continue;
                 Intent launch = new Intent(Intent.ACTION_MAIN).addCategory(category)
                         .setClassName(pkg, info.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                apps.add(new App(info.loadLabel(getPackageManager()).toString(), pkg,
-                        info.loadIcon(getPackageManager()), launch));
+                boolean system = (info.activityInfo.applicationInfo.flags
+                        & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0;
+                Drawable icon = iconCache.get(pkg);
+                if (icon == null) {
+                    icon = info.loadIcon(getPackageManager());
+                    iconCache.put(pkg, icon);
+                }
+                apps.add(new App(info.loadLabel(getPackageManager()).toString(), pkg, icon, launch, system));
             }
         }
         sortApps();
         home.selected = home.clamp(home.selected, apps.size() - 1);
+        home.manageSelected = home.clamp(home.manageSelected, Math.max(0, apps.size() - 1));
+        home.storeSelected = home.clamp(home.storeSelected, Math.max(0, apps.size() - 1));
         home.updateAppScroll(false);
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        home.cancelLaunchHome();
         home.showScreen(0);
         home.zone = 2;
+        home.action = 0;
+        home.row = 2;
+        home.key = 0;
+        home.result = 0;
         home.invalidate();
     }
 
@@ -115,16 +131,22 @@ public final class MainActivity extends Activity {
         private final Typeface regular = Typeface.create("sans-serif", Typeface.NORMAL);
         private final Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
         private final Typeface bold = Typeface.create("sans-serif", Typeface.BOLD);
-        private final String[] tabs = {"Home", "Store", "Search", "Settings"};
+        private final String[] tabs = {"Home", "Store", "Search", "Settings", "Apps"};
         private final String[] tiles = {"Wi-Fi", "Region", "Language", "Appearance", "Cursor",
                 "Screensaver", "Playlist", "Sound", "About", "Power"};
         private final Typeface light = Typeface.create("sans-serif-light", Typeface.NORMAL);
         private final ConnectivityManager connectivity = getSystemService(ConnectivityManager.class);
         private final String[][] keyboards = {
-                {"1234567890", "qwertyuiop", "asdfghjkl@", "zxcvbnm-_."},
-                {"1234567890", "йцукенгшщз", "фывапролдж", "ячсмитьбю."},
-                {"1234567890", "!?@#$%&*+=", "()[]{}<>:/", "ёхъэ;,-_.'"}
+                {"1234567890", "qwertyuiop", "asdfghjkl@", "zxcvbnm-_.", " "},
+                {"1234567890", "йцукенгшщз", "фывапролдж", "ячсмитьбю.", " "},
+                {"1234567890", "!?@#$%&*+=", "()[]{}<>:/", "ёхъэ;,-_.'", " "},
+                {"1234567890", "ضصثقفغعهخح", "شسیبلاتنمک", "ظطزرذدپوژ", "گچیآأئءؤ "}
         };
+        private final String[] keyboardNames = {"EN", "RU", "SYM", "FA"};
+        private int manageSelected, manageAction, manageZone;
+        private boolean persianDate = true;
+        private long lastInteraction = SystemClock.uptimeMillis();
+        private final String[] actionNames = {"Open", "Clear cache", "Clear all data", "Force stop", "Uninstall"};
         private final int[] keyboardActionWidths = {79,79,79,126,79,105};
         private int keyboardMode;
         private final AudioManager audio = getSystemService(AudioManager.class);
@@ -171,8 +193,15 @@ public final class MainActivity extends Activity {
 
         private final Runnable tick = this::refreshClock;
 
+        private static final String VERSION_NAME = "1.4.5";
+
         private void refreshClock() {
-            invalidate();
+            if (screen == 0 && SystemClock.uptimeMillis() - lastInteraction > 180000) {
+                clockReturnScreen = 0;
+                showScreen(4);
+            } else {
+                invalidate();
+            }
             handler.postDelayed(tick, 15000);
         }
         private boolean dark = prefs.getBoolean("dark", false);
@@ -190,6 +219,9 @@ public final class MainActivity extends Activity {
         private long paletteStarted;
         private App heroApp, outgoingHero;
         private long heroStarted, screenStarted, noticeUntil;
+        private int screenFrom = 0;
+        private final long[] pressStarted = new long[2];
+        private App pressApp;
         private static final int APPEARANCE_DURATION_MS = 260;
         private Bitmap previousAppearance;
         private long appearanceStarted;
@@ -210,6 +242,7 @@ public final class MainActivity extends Activity {
 
         @Override protected void onAttachedToWindow() {
             super.onAttachedToWindow();
+            handler.removeCallbacks(tick);
             handler.post(tick);
             watchVolume();
         }
@@ -232,6 +265,8 @@ public final class MainActivity extends Activity {
         private int accent() { return color(dark ? "#AFB9FF" : "#444EC3"); }
 
         private void rect(float x, float y, float w, float h, float r, int c) {
+            paint.setShader(null);
+            paint.setAlpha(255);
             paint.setColor(c);
             canvas.drawRoundRect(x, y, x+w, y+h, r, r, paint);
         }
@@ -244,6 +279,9 @@ public final class MainActivity extends Activity {
         }
 
         private void text(String s, float x, float y, float size, int c, Typeface face) {
+            paint.setShader(null);
+            paint.setAlpha(255);
+            paint.setStyle(Paint.Style.FILL);
             paint.setTypeface(face);
             paint.setTextSize(size);
             paint.setColor(c);
@@ -292,6 +330,27 @@ public final class MainActivity extends Activity {
         }
 
         private App current() { return apps.isEmpty() ? null : apps.get(Math.min(selected, apps.size()-1)); }
+        private String jalali() {
+            Calendar c = Calendar.getInstance();
+            int gy = c.get(Calendar.YEAR), gm = c.get(Calendar.MONTH) + 1, gd = c.get(Calendar.DAY_OF_MONTH);
+            int[] gdm = {0,31,59,90,120,151,181,212,243,273,304,334};
+            int gy2 = gm > 2 ? gy + 1 : gy;
+            int days = 355666 + 365*gy + (gy2+3)/4 - (gy2+99)/100 + (gy2+399)/400 + gd + gdm[gm-1];
+            int jy = -1595 + 33*(days/12053); days %= 12053;
+            jy += 4*(days/1461); days %= 1461;
+            if (days > 365) { jy += (days-1)/365; days = (days-1)%365; }
+            int jm, jd;
+            if (days < 186) { jm = 1 + days/31; jd = 1 + days%31; }
+            else { jm = 7 + (days-186)/30; jd = 1 + (days-186)%30; }
+            String[] names = {"", "Farvardin", "Ordibehesht", "Khordad", "Tir", "Mordad", "Shahrivar",
+                    "Mehr", "Aban", "Azar", "Dey", "Bahman", "Esfand"};
+            return names[jm] + " " + jd + ", " + jy;
+        }
+
+        private String todayLabel(String millisPattern) {
+            return persianDate ? "☀  " + jalali() : "⌁  " + clock(millisPattern);
+        }
+
         private String clock(String pattern) {
             return new SimpleDateFormat(pattern, Locale.US).format(new Date());
         }
@@ -304,6 +363,9 @@ public final class MainActivity extends Activity {
             target.translate((getWidth()-1100*scale)/2, (getHeight()-619*scale)/2);
             target.scale(scale, scale);
             target.clipRect(0, 0, 1100, 619);
+            long nowDraw = SystemClock.uptimeMillis();
+            boolean leaving = screenFrom != screen && screenFrom != 0 && screenFrom != 4;
+            // 1) backdrop: search blurs the home beneath it, every other screen gets the plain home
             if (screen == 1 && android.os.Build.VERSION.SDK_INT >= 31 && canvas.isHardwareAccelerated()) {
                 int frameKey = Objects.hash(selected, dark, favorites, regionIndex, apps.size());
                 if (blurred == null || blurKey != frameKey) {
@@ -320,22 +382,63 @@ public final class MainActivity extends Activity {
             } else if (screen != 4) {
                 drawHome();
             }
+
+            // 2) outgoing screen fades out under the incoming one (no same-screen overlap)
+            if (leaving && nowDraw - screenStarted > 200 && nowDraw - screenStarted < 400) {
+                float fade = 1 - Math.min(1f, (nowDraw - screenStarted - 200) / 200f);
+                int exitAlpha = Math.round(255 * fade);
+                if (screenFrom == 1) {
+                    rect(0,0,1100,619,0,Color.argb(Math.round(102 * fade), dark ? 13 : 68,
+                            dark ? 16 : 83, dark ? 39 : 103));
+                    canvas.saveLayerAlpha(0, 0, 1100, 619, exitAlpha);
+                    canvas.save(); canvas.translate(0, 13 * (1 - fade)); drawSearch(); canvas.restore();
+                    canvas.restore();
+                }
+                if (screenFrom == 2) {
+                    canvas.saveLayerAlpha(0, 0, 1100, 619, exitAlpha);
+                    canvas.save(); canvas.translate(344 * (1 - fade), 0); drawSettings(); canvas.restore();
+                    canvas.restore();
+                }
+                if (screenFrom == 3 || screenFrom == 5) {
+                    canvas.saveLayerAlpha(0, 0, 1100, 619, exitAlpha);
+                    canvas.save(); canvas.translate(34 * (1 - fade), 0);
+                    if (screenFrom == 3) drawStore(); else drawManage();
+                    canvas.restore(); canvas.restore();
+                }
+                postInvalidateOnAnimation();
+            }
+
+            // 3) incoming screen slides and fades in
             float entrance = progress(screenStarted, 190);
+            int enterAlpha = Math.round(255 * Math.min(1f, entrance));
             if (screen == 1) {
-                rect(0,0,1100,619,0,color(dark ? "#660D1027" : "#44535567"));
-                canvas.save();
-                canvas.translate(0, 13 * (1 - entrance));
-                drawSearch();
+                rect(0,0,1100,619,0,Color.argb(Math.round(102 * entrance), dark ? 13 : 68,
+                        dark ? 16 : 83, dark ? 39 : 103));
+                canvas.saveLayerAlpha(0, 0, 1100, 619, enterAlpha);
+                canvas.save(); canvas.translate(0, 13 * (1 - entrance)); drawSearch(); canvas.restore();
                 canvas.restore();
             }
             if (screen == 2) {
-                canvas.save();
-                canvas.translate(344 * (1 - entrance), 0);
-                drawSettings();
+                canvas.saveLayerAlpha(0, 0, 1100, 619, enterAlpha);
+                canvas.save(); canvas.translate(344 * (1 - entrance), 0); drawSettings(); canvas.restore();
                 canvas.restore();
             }
-            if (screen == 3) drawStore();
-            if (screen == 4) drawIdleClock();
+            if (screen == 3) {
+                canvas.saveLayerAlpha(0, 0, 1100, 619, enterAlpha);
+                canvas.save(); canvas.translate(34 * (1 - entrance), 0); drawStore(); canvas.restore();
+                canvas.restore();
+            }
+            if (screen == 4) {
+                canvas.saveLayerAlpha(0, 0, 1100, 619, enterAlpha);
+                canvas.save(); canvas.translate(0, 16 * (1 - entrance)); drawIdleClock(); canvas.restore();
+                canvas.restore();
+            }
+            if (screen == 5) {
+                canvas.saveLayerAlpha(0, 0, 1100, 619, enterAlpha);
+                canvas.save(); canvas.translate(34 * (1 - entrance), 0); drawManage(); canvas.restore();
+                canvas.restore();
+            }
+            drawLaunchPulse();
             drawAppearanceTransition();
             target.restore();
         }
@@ -347,6 +450,7 @@ public final class MainActivity extends Activity {
                 previousAppearance = null;
                 return;
             }
+            paint.setShader(null);
             paint.setColor(Color.WHITE);
             paint.setAlpha(Math.round(255 * (1 - elapsed)));
             canvas.drawBitmap(previousAppearance, 0, 0, paint);
@@ -384,6 +488,7 @@ public final class MainActivity extends Activity {
         }
 
         private void showScreen(int next) {
+            screenFrom = screen;
             screen = next;
             previousAppearance = null;
             screenStarted = SystemClock.uptimeMillis();
@@ -408,6 +513,7 @@ public final class MainActivity extends Activity {
                 if (weight <= 0) continue;
                 total += weight;
                 Bitmap image = backdrop(i);
+                paint.setShader(null);
                 paint.setColor(Color.WHITE);
                 paint.setAlpha(Math.round(255 * weight / total));
                 canvas.drawBitmap(image, null, new Rect(0,0,1100,619), paint);
@@ -471,23 +577,23 @@ public final class MainActivity extends Activity {
         }
 
         private void drawNavigation() {
-            paint.setShader(new LinearGradient(371,26,729,62,
+            paint.setShader(new LinearGradient(337,26,763,62,
                     color(dark ? "#B22A2C4B" : "#76FFFFFF"),
                     color(dark ? "#93232541" : "#47FFFFFF"),Shader.TileMode.CLAMP));
-            rect(371,26,358,36,18,Color.WHITE);
+            rect(337,26,426,36,18,Color.WHITE);
             paint.setShader(null);
-            outline(371,26,358,36,18,color(dark ? "#557F8BC5" : "#B0FFFFFF"),1);
+            outline(337,26,426,36,18,color(dark ? "#557F8BC5" : "#B0FFFFFF"),1);
             if (zone==0 && screen==0) {
-                RectF active = movingFocus(0,375 + nav*87,30,84,28);
+                RectF active = movingFocus(0,341 + nav*84,30,80,28);
                 rect(active.left,active.top,active.width(),active.height(),14,
                         color(dark ? "#74606B9C" : "#AFFAFAFF"));
                 outline(active.left,active.top,active.width(),active.height(),14,
                         color(dark ? "#667C8ACB" : "#B4FFFFFF"),1);
             } else {
-                rect(375,30,84,28,14,color(dark ? "#74606B9C" : "#AFFAFAFF"));
+                rect(341,30,80,28,14,color(dark ? "#74606B9C" : "#AFFAFAFF"));
             }
             for (int i=0; i<tabs.length; i++) {
-                float midpoint = 417+i*87;
+                float midpoint = 381+i*84;
                 int ink = i==(zone==0 && screen==0 ? nav : 0) ? fg() : secondary();
                 paint.setTypeface(medium);
                 paint.setTextSize(12);
@@ -520,6 +626,11 @@ public final class MainActivity extends Activity {
             } else if (tab==2) {
                 canvas.drawCircle(4.6f,4.5f,3.5f,paint);
                 canvas.drawLine(7.2f,7.1f,10.1f,10,paint);
+            } else if (tab==4) {
+                canvas.drawRect(1,1,4.6f,4.6f,paint);
+                canvas.drawRect(6.4f,1,10,4.6f,paint);
+                canvas.drawRect(1,6.4f,4.6f,10,paint);
+                canvas.drawRect(6.4f,6.4f,10,10,paint);
             } else {
                 canvas.drawLine(.9f,3,10.1f,3,paint);
                 canvas.drawLine(.9f,7.8f,10.1f,7.8f,paint);
@@ -532,7 +643,7 @@ public final class MainActivity extends Activity {
 
         private void drawHome() {
             background();
-            text("⌁  " + clock("EEE, MMM d"), 908, 48, 11, secondary(), medium);
+            text(todayLabel("EEE, MMM d"), 908, 48, 11, secondary(), medium);
             text(clock("HH:mm"), 997, 49, 14, fg(), medium);
             drawNavigation();
             App app = current();
@@ -571,12 +682,17 @@ public final class MainActivity extends Activity {
                         29, color(dark ? "#8FA1FF" : "#4857CB"), 1.5f);
             }
             canvas.restore();
-            if (SystemClock.uptimeMillis() < noticeUntil && screen == 0) {
+            long noticeLeft = noticeUntil - SystemClock.uptimeMillis();
+            if (noticeLeft > 0 && screen == 0) {
+                int noticeAlpha = Math.round(255 * Math.min(1f, noticeLeft / 300f));
                 paint.setTypeface(medium);
                 paint.setTextSize(12);
                 float width = paint.measureText(notice) + 42;
+                canvas.saveLayerAlpha(0, 60, 1100, 110, noticeAlpha);
                 rect(550-width/2, 72, width, 28, 14, color(dark ? "#EA222540" : "#EEFFFFFF"));
                 center(notice, 550, 90, 12, fg(), medium);
+                canvas.restore();
+                if (noticeLeft < 320) postInvalidateOnAnimation();
             }
         }
 
@@ -728,7 +844,8 @@ public final class MainActivity extends Activity {
                         color(dark ? "#53648EDB" : "#C9FFFFFF"));
                 focus(selectedResult.left,selectedResult.top,selectedResult.width(),selectedResult.height(),12);
             }
-            for (int i=0; i<found.size() + (query.trim().isEmpty() ? 0 : 1); i++) {
+            int rowCount = Math.min(4, found.size() + (query.trim().isEmpty() ? 0 : 1));
+            for (int i=0; i<rowCount; i++) {
                 int y=162+i*48;
                 App app=i<found.size()?found.get(i):null;
                 drawSearchBadge(app,y);
@@ -741,20 +858,27 @@ public final class MainActivity extends Activity {
             }
 
             searchPanel(368,222);
-            String[] actions = {"⇧", keyboardMode==1 ? "EN" : "РУ", keyboardMode==2 ? "ABC" : "#+=", "Space", "⌫", "Done"};
-            for (int r=0; r<5; r++) {
-                int count=r==4 ? actions.length : 10;
+            String mode = keyboardNames[keyboardMode];
+            if (caps) mode = mode + "+";
+            int letterRows = 4;
+            String[] actions = {"⇧", mode, "<<", "Space", "⌫", "Done"};
+            for (int r=0; r<letterRows; r++) {
+                int count = Math.min(10, keyboards[keyboardMode][r].length());
                 for (int k=0; k<count; k++) {
-                    float x=r==4 ? actionKeyX(k) : 263+k*58.1f;
-                    float w=r==4 ? keyboardActionWidths[k] : 52.5f;
-                    float y=378+r*41.4f;
-                    String label=r==4 ? actions[k] : String.valueOf(keyboards[keyboardMode][r].charAt(k));
-                    if (caps && r<4) label=label.toUpperCase(Locale.ROOT);
-                    boolean done=r==4 && k==5;
-                    int fill=done ? fg() : color(dark ? "#76444E75" : r==4 ? "#A8FFFFFF" : "#DFFFFFFF");
+                    float x=263+k*58.1f, w=52.5f, y=378+r*41.4f;
+                    String label=String.valueOf(keyboards[keyboardMode][r].charAt(k));
+                    if (caps) label=label.toUpperCase(Locale.ROOT);
+                    int fill=color(dark ? "#76444E75" : "#DFFFFFFF");
                     rect(x,y,w,36,9,fill);
-                    center(label,x+w/2,y+23,r==4 ? 12 : 15,done ? (dark ? color("#222540") : Color.WHITE) : fg(),bold);
+                    center(label,x+w/2,y+23,15,fg(),bold);
                 }
+            }
+            for (int k=0; k<actions.length; k++) {
+                float x=actionKeyX(k), w=keyboardActionWidths[k], y=378+4*41.4f;
+                boolean done=k==5;
+                int fill=done ? fg() : color(dark ? "#76444E75" : "#A8FFFFFF");
+                rect(x,y,w,36,9,fill);
+                center(actions[k],x+w/2,y+23,12,done ? (dark ? color("#222540") : Color.WHITE) : fg(),bold);
             }
             if (row==-1) drawMovingFocus(8,795,80,35,18,5);
             if (row>0) {
@@ -809,7 +933,7 @@ public final class MainActivity extends Activity {
         private String[] quickValues(String networkStatus) {
             return new String[]{networkStatus, regions[regionIndex], "System language",
                     dark ? "Dark" : "Light", "Accessibility", "Preview clock",
-                    playlist.isEmpty() ? "Add IPTV URL" : "IPTV configured", "TV audio", "Version 1.2.1", "Power options"};
+                    playlist.isEmpty() ? "Add IPTV URL" : "IPTV configured", volumePercent + "% volume", "Version " + VERSION_NAME, "Power options"};
         }
 
         private void drawSettings() {
@@ -864,7 +988,7 @@ public final class MainActivity extends Activity {
             }
             outline(highlight.left-.8f,highlight.top-.8f,highlight.width()+1.6f,highlight.height()+1.6f,
                     16,color(dark ? "#A8FFFFFF" : "#D0FFFFFF"),dark ? 1.5f : 1f);
-            text("1.2.1",777,576,10,secondary(),regular);
+            text(VERSION_NAME,777,576,10,secondary(),regular);
             text("Back to close",982,576,10,secondary(),regular);
         }
 
@@ -937,11 +1061,84 @@ public final class MainActivity extends Activity {
             canvas.drawPath(path,paint);
         }
 
+        private void drawManage() {
+            rect(0,0,1100,619,0,color(dark ? "#EE252642" : "#EAF1F0F9"));
+            text("Apps",69,68,31,fg(),bold);
+            text(apps.size() + " installed",166,68,13,secondary(),regular);
+            text("Back to Home",956,66,13,secondary(),medium);
+            if (apps.isEmpty()) {
+                text("No apps installed yet",69,320,16,secondary(),regular);
+                return;
+            }
+            App app = manageApp();
+            drawIcon(app,69,96,118,30);
+            text(app.system ? "SYSTEM APP" : category(app),216,120,11,accent(),bold);
+            text(shorten(app.label,30),214,156,32,fg(),bold);
+            text(description(app),216,180,13,secondary(),regular);
+            text(app.pkg + "  ·  v" + appVersion(app.pkg),216,198,10,secondary(),regular);
+
+            String[] actions = actionLabels();
+            for (int i=0; i<actionNames.length; i++) {
+                float x=69+i*193, y=236, w=181, h=38;
+                boolean primary=i==0, danger=i==3;
+                rect(x,y,w,h,19, primary ? fg() : color(dark ? "#7034354E" : "#85FFFFFF"));
+                if (!primary) outline(x,y,w,h,19,color(dark ? "#37626D94" : "#B8FFFFFF"),1);
+                int ink = primary ? (dark ? color("#202134") : Color.WHITE)
+                        : app.system && danger ? secondary()
+                        : danger ? color(dark ? "#F2A0A6" : "#B23A48")
+                        : fg();
+                center(actions[i],x+w/2,y+24,12,ink,bold);
+            }
+            if (manageZone==0) drawMovingFocus(11,69+manageAction*193,236,181,38,19);
+            text("OK picks the action  ·  DOWN enters the app grid  ·  BACK returns Home",69,296,9,secondary(),regular);
+            text("All apps",69,322,16,fg(),bold);
+            text(apps.size()+" apps",129,322,11,secondary(),regular);
+            int pageStart=(manageSelected/18)*18;
+            for (int i=pageStart;i<Math.min(apps.size(),pageStart+18);i++) {
+                int position=i-pageStart;
+                int x=69+(position%9)*110, y=334+(position/9)*130;
+                drawIcon(apps.get(i),x,y,90,23);
+                center(shorten(apps.get(i).label,13),x+45,y+106,11,fg(),medium);
+            }
+            if (manageZone==1) {
+                int position=manageSelected-pageStart;
+                drawMovingFocus(12,69+(position%9)*110,334+(position/9)*130,90,90,23);
+            }
+        }
+
+        private void manageKey(int x,int y,boolean ok) {
+            if (manageZone==0) {
+                if (x!=0) manageAction=clamp(manageAction+x, actionNames.length-1);
+                if (y>0 && !apps.isEmpty()) { manageZone=1; focusGroup=-1; }
+                if (ok) runManageAction();
+            } else if (!apps.isEmpty()) {
+                int columns=9;
+                int rows=(apps.size()-1)/columns+1;
+                int index=manageSelected, row=index/columns, column=index%columns;
+                if (x!=0) {
+                    int target = index + x;
+                    int rowStart = row*columns;
+                    if (target >= rowStart && target < Math.min(rowStart+columns, apps.size())) index = target;
+                }
+                else if (y<0) {
+                    if (row==0) { manageZone=0; focusGroup=-1; }
+                    else index=(row-1)*columns+column;
+                } else if (y>0 && row<rows-1) index=Math.min((row+1)*columns+column, apps.size()-1);
+                if (index!=manageSelected) {
+                    if (index/18!=manageSelected/18) focusGroup=-1;
+                    manageSelected=index;
+                }
+                if (ok) { manageZone=0; focusGroup=-1; manageAction=0; }
+            }
+            invalidate();
+        }
+
         boolean handle(int code) {
+            lastInteraction = SystemClock.uptimeMillis();
             if (code==KeyEvent.KEYCODE_BACK) {
+                if (launchIntent != null) { cancelLaunch(); return true; }
                 if (screen == 4) showScreen(clockReturnScreen);
                 else if (screen != 0) showScreen(0);
-                else zone=2;
             } else {
                 int x = code==KeyEvent.KEYCODE_DPAD_LEFT ? -1 : code==KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0;
                 int y = code==KeyEvent.KEYCODE_DPAD_UP ? -1 : code==KeyEvent.KEYCODE_DPAD_DOWN ? 1 : 0;
@@ -953,17 +1150,27 @@ public final class MainActivity extends Activity {
                     if (ok && storeMarket) {
                         open(new Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=video&c=apps")));
                     } else if (ok && !apps.isEmpty()) {
-                        open(apps.get(storeSelected).launch);
+                        openApp(apps.get(storeSelected));
                     } else if (storeMarket) {
                         if (y < 0) storeMarket = false;
                     } else if (y > 0 && storeSelected + 9 >= apps.size()) {
                         storeMarket = true;
                     } else {
                         int before = storeSelected;
-                        storeSelected = clamp(storeSelected + x + 9*y, apps.size()-1);
+                        int rowStart = (before / 9) * 9;
+                        if (x != 0) {
+                            int target = before + x;
+                            if (target >= rowStart && target < Math.min(rowStart + 9, apps.size())) {
+                                storeSelected = target;
+                            }
+                        } else if (y != 0) {
+                            int target = before + 9*y;
+                            if (target >= 0 && target < apps.size()) storeSelected = target;
+                        }
                         if (before / 18 != storeSelected / 18) focusGroup = -1;
                     }
                 } else if (screen==4) showScreen(clockReturnScreen);
+                else if(screen==5) manageKey(x,y,ok);
                 else homeKey(x,y,ok);
             }
             invalidate();
@@ -971,6 +1178,140 @@ public final class MainActivity extends Activity {
         }
 
         private int clamp(int value,int max) { return Math.max(0,Math.min(value,max)); }
+
+        private App manageApp() {
+            if (apps.isEmpty()) return null;
+            return apps.get(Math.min(manageSelected, apps.size()-1));
+        }
+
+        private String[] actionLabels() {
+            boolean system = manageApp() != null && manageApp().system;
+            return new String[]{"Open", "Clear cache", "Clear all data", "Force stop",
+                    system ? "Uninstall..." : "Uninstall"};
+        }
+
+        private void toast(String message) {
+            android.widget.Toast.makeText(MainActivity.this, message, android.widget.Toast.LENGTH_SHORT).show();
+        }
+
+        private void clearCache(App app) {
+            if (wipe(app, false) > 0) toast("Cache cleared for " + app.label);
+            else storageFallback(app, "cache");
+        }
+
+        private void clearAllData(App app) {
+            if (wipe(app, true) > 0) toast("Data cleared for " + app.label);
+            else storageFallback(app, "data");
+        }
+
+        private int wipe(App app, boolean includeAll) {
+            int cleared = 0;
+            List<String> dirs = new ArrayList<>(Arrays.asList("cache", "code_cache"));
+            if (includeAll) dirs.addAll(Arrays.asList("shared_prefs", "databases", "files"));
+            for (String dir : dirs) {
+                String[] names = new java.io.File(appDir(app), dir).list();
+                if (names == null) continue;
+                for (String name : names) {
+                    if (remove(new java.io.File(appDir(app), dir + "/" + name))) cleared++;
+                }
+            }
+            return cleared;
+        }
+
+        private void storageFallback(App app, String what) {
+            new AlertDialog.Builder(MainActivity.this)
+                    .setTitle("Can't clear " + what + " here")
+                    .setMessage("Android only lets a system-privileged launcher wipe another app's storage. "
+                            + "Open the system App info page to clear it there.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Open App info", (dialog, which) -> {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:" + app.pkg)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                        } catch (Throwable unavailable) {
+                            toast("App info is not available on this TV");
+                        }
+                    }).show();
+        }
+
+        private boolean remove(java.io.File file) {
+            try {
+                return file.delete();
+            } catch (Throwable denied) {
+                return false;
+            }
+        }
+
+        private java.io.File appDir(App app) {
+            return new java.io.File("/data/data/" + app.pkg);
+        }
+
+        private void forceStop(App app) {
+            try {
+                android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+                java.lang.reflect.Method kill = android.app.ActivityManager.class
+                        .getMethod("forceStopPackage", String.class);
+                kill.invoke(am, app.pkg);
+                toast(app.label + " stopped");
+            } catch (Throwable denied) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Can't force stop here")
+                        .setMessage("Android needs system privileges to force-stop another app. Open App info?")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Open App info", (d, w) -> {
+                            try {
+                                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:" + app.pkg)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                            } catch (Throwable no) { toast("Not available on this TV"); }
+                        }).show();
+            }
+        }
+
+        private String appVersion(String pkg) {
+            try {
+                return getPackageManager().getPackageInfo(pkg, 0).versionName;
+            } catch (Throwable unknown) {
+                return "?";
+            }
+        }
+
+        private void confirmUninstall(App app) {
+            new AlertDialog.Builder(MainActivity.this).setTitle("Uninstall " + app.label + "?")
+                    .setMessage("The app and its data will be removed from this TV.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Uninstall", (dialog, which) -> uninstall(app))
+                    .show();
+        }
+
+        private void uninstall(App app) {
+            try {
+                startActivity(new Intent(Intent.ACTION_UNINSTALL_PACKAGE, Uri.parse("package:" + app.pkg))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (android.content.ActivityNotFoundException hidden) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + app.pkg)));
+                } catch (android.content.ActivityNotFoundException unavailable) {
+                    toast("Uninstall is not available on this TV");
+                }
+            }
+        }
+
+        private void runManageAction() {
+            App app = manageApp();
+            if (app == null) return;
+            switch (manageAction) {
+                case 0: openApp(app); break;
+                case 1: clearCache(app); break;
+                case 2: clearAllData(app); break;
+                case 3: forceStop(app); break;
+                case 4:
+                    if (app.system) toast("System apps cannot be uninstalled");
+                    else confirmUninstall(app);
+                    break;
+                default: break;
+            }
+        }
 
         private void updateAppScroll(boolean animate) {
             float target = Math.max(0, selected - 7) * APP_PITCH;
@@ -998,7 +1339,7 @@ public final class MainActivity extends Activity {
                 if(zone==1) action=0;
             }
             if(x!=0) {
-                if(zone==0) nav=clamp(nav+x,3);
+                if(zone==0) nav=clamp(nav+x,4);
                 if(zone==1) action=clamp(action+x,1);
                 if (zone == 2) {
                     selected = clamp(selected + x, apps.size() - 1);
@@ -1012,8 +1353,9 @@ public final class MainActivity extends Activity {
                 if(nav==1) { storeSelected=selected; storeMarket=false; showScreen(3); }
                 if(nav==2) { showScreen(1); row=2; key=0; }
                 if(nav==3) { showScreen(2); quick=0; }
+                if(nav==4) { manageSelected=selected; manageAction=0; manageZone=0; showScreen(5); }
             } else if(app!=null) {
-                if(zone==2 || action==0) open(app.launch);
+                if(zone==2 || action==0) openApp(app);
                 else {
                     boolean added = !favorites.remove(app.pkg);
                     if (added) favorites.add(0,app.pkg);
@@ -1028,43 +1370,70 @@ public final class MainActivity extends Activity {
             }
         }
 
+        private int rowKeyMax() {
+            if (row==5) return 5;
+            if (row>=1 && row<=4) return Math.min(9, keyboards[keyboardMode][row-1].length()-1);
+            return 0;
+        }
+
         private void searchKey(int x,int y,boolean ok) {
             List<App> found=matches();
-            if(y!=0) {
-                if (row==0 && y==1 && result<found.size()) result++;
-                else if (row==0 && y==-1 && result>0) result--;
-                else {
-                    row=Math.max(-1,Math.min(5,row+y));
-                    if (row==0 && query.trim().isEmpty()) row+=y;
-                    if (row==0) result=y<0 ? found.size() : 0;
+            if (y!=0) {
+                if (row==0) {
+                    if (y==1) { if (result < found.size()) result++; else row=1; }
+                    else if (result > 0) result--;
+                    else row=-1;
+                } else if (row==-1) {
+                    if (y==1) { row=0; result=0; }
+                } else if (row>=1 && row<=4) {
+                    if (y==1) row=5;
+                    else if (row==1) {
+                        if (query.trim().isEmpty()) row=-1;
+                        else { row=0; result=found.size(); }
+                    } else row--;
+                    key = clamp(key, rowKeyMax());
+                } else if (row==5) {
+                    if (y==-1) { row=4; key = clamp(key, rowKeyMax()); }
                 }
             }
-            key=clamp(key+x,row==5?5:9);
+            if (x!=0) key = clamp(key+x, rowKeyMax());
             if(!ok) return;
             if (row==-1) {
                 showScreen(0);
             } else if(row==0) {
-                if(result>=found.size()) open(new Intent(Intent.ACTION_VIEW,
+                if (query.trim().isEmpty()) {
+                    toast("Type something to search");
+                } else if(result>=found.size()) open(new Intent(Intent.ACTION_VIEW,
                         Uri.parse("https://www.google.com/search?q="+Uri.encode(query))));
                 else {
                     App app=found.get(result);
                     if(app.pkg.equals("com.google.android.youtube.tv")) open(new Intent(Intent.ACTION_VIEW,
                             Uri.parse("https://www.youtube.com/results?search_query="+Uri.encode(query))).setPackage(app.pkg));
-                    else open(app.launch);
+                    else openApp(app);
                 }
             } else if(row==5) {
                 if(key==0) caps=!caps;
-                if(key==1) keyboardMode=keyboardMode==1 ? 0 : 1;
-                if(key==2) keyboardMode=keyboardMode==2 ? 0 : 2;
+                if(key==1) {
+                    keyboardMode=(keyboardMode+1)%keyboards.length;
+                    key=clamp(key, rowKeyMax());
+                }
+                if(key==2) {
+                    if (query.length()>=2) query=query.substring(0,query.length()-2);
+                    else query="";
+                }
                 if(key==3 && query.length()<80) query+=" ";
                 if(key==4 && !query.isEmpty()) query=query.substring(0,query.length()-1);
                 if(key==5 && !query.trim().isEmpty()) row=0;
                 result=0;
-            } else if(query.length()<80) {
-                String letter=String.valueOf(keyboards[keyboardMode][row-1].charAt(key));
-                query+=caps?letter.toUpperCase(Locale.ROOT):letter;
+            }
+            if(query.length()<80 && row>=1 && row<=4
+                    && key<keyboards[keyboardMode][row-1].length()) {
+                char typed=keyboards[keyboardMode][row-1].charAt(key);
+                if(caps) typed=Character.toUpperCase(typed);
+                query+=typed;
                 result=0;
             }
+            if (row==0 && result>matches().size()) result=matches().size();
         }
 
         private void settingsKey(int x,int y,boolean ok) {
@@ -1075,8 +1444,9 @@ public final class MainActivity extends Activity {
             }
             else if(x!=0) quick=(quick/2)*2+clamp(quick%2+x,1);
             if(!ok) return;
+            invalidate();
             switch(quick) {
-                case 0: open(new Intent(Settings.ACTION_WIFI_SETTINGS)); break;
+                case 0: openWiFi(); break;
                 case 1:
                     new AlertDialog.Builder(MainActivity.this).setTitle("Region")
                             .setSingleChoiceItems(regions,regionIndex,(dialog,i)-> {
@@ -1098,14 +1468,110 @@ public final class MainActivity extends Activity {
                                 } else open(new Intent(Settings.ACTION_DREAM_SETTINGS));
                             }).show();
                     break;
-                case 6: editPlaylist(); break;
-                case 7: open(new Intent(Settings.ACTION_SOUND_SETTINGS)); break;
-                case 8: new AlertDialog.Builder(MainActivity.this).setTitle("Nava TV")
-                        .setMessage("Version 1.2.1").setPositiveButton("OK",null).show(); break;
+                case 6: playPlaylist(); break;
+                case 7: quick=10; break;
+                case 8:
+                    new AlertDialog.Builder(MainActivity.this).setTitle("Nava TV")
+                            .setItems(new String[]{"Version " + VERSION_NAME,
+                                    persianDate ? "Date: Persian → switch to Gregorian" : "Date: Gregorian → switch to Persian"},
+                                    (dialog, choice) -> {
+                                        if (choice == 1) {
+                                            persianDate = !persianDate;
+                                            invalidate();
+                                        }
+                                    }).show();
+                    break;
                 case 9: new AlertDialog.Builder(MainActivity.this).setTitle("Power")
                         .setMessage("Use the power button on your TV remote.").setPositiveButton("OK",null).show(); break;
                 default: break;
             }
+        }
+
+        private final Runnable launchTask = this::finishLaunch;
+        private Intent launchIntent;
+
+        private void finishLaunch() {
+            pressApp = null;
+            Intent intent = launchIntent;
+            launchIntent = null;
+            if (intent != null) open(intent);
+            invalidate();
+        }
+
+        private void openApp(App app) {
+            if (app == null) return;
+            if (launchIntent != null) return; // a launch is already in flight
+            if (!ValueAnimator.areAnimatorsEnabled()) { open(app.launch); return; }
+            pressApp = app;
+            launchIntent = app.launch;
+            pressStarted[0] = SystemClock.uptimeMillis();
+            invalidate();
+            handler.postDelayed(launchTask, 120);
+        }
+
+        void cancelLaunchHome() { cancelLaunch(); }
+
+        private void cancelLaunch() {
+            handler.removeCallbacks(launchTask);
+            pressApp = null;
+            launchIntent = null;
+            invalidate();
+        }
+
+        private void drawLaunchPulse() {
+            if (pressApp == null) return;
+            long now = SystemClock.uptimeMillis();
+            float e = (now - pressStarted[0]) / 130f;
+            if (e >= 1) { pressApp = null; return; }
+            paint.setShader(null);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(dark ? Color.WHITE : color("#0C0D18"));
+            paint.setAlpha(Math.round(34 * (1 - e)));
+            canvas.drawRect(0, 0, 1100, 619, paint);
+            paint.setAlpha(255);
+            postInvalidateOnAnimation();
+        }
+
+        private void openWiFi() {
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                if (tryStart(new Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) return;
+                if (tryStart(new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) return;
+            }
+            open(new Intent(Settings.ACTION_WIFI_SETTINGS));
+        }
+
+        private boolean tryStart(Intent intent) {
+            try {
+                startActivity(intent);
+                return true;
+            } catch (Throwable unavailable) {
+                return false;
+            }
+        }
+
+        private void playPlaylist() {
+            if (playlist.isEmpty()) {
+                editPlaylist();
+                return;
+            }
+            Uri uri = Uri.parse(playlist);
+            String[] types = {"application/x-mpegURL", "application/vnd.apple.mpegurl", "video/*", "*/*"};
+            String[] players = {"org.videolan.vlc", "com.mxtech.videoplayer.ad", "com.mxtech.videoplayer.pro"};
+            for (String type : types) {
+                Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                for (String pkg : players) {
+                    try {
+                        startActivity(new Intent(view).setPackage(pkg));
+                        return;
+                    } catch (Throwable unavailable) { /* try next */ }
+                }
+                try {
+                    startActivity(view);
+                    return;
+                } catch (Throwable none) { /* try next MIME */ }
+            }
+            toast("Install VLC on this TV to play the playlist");
         }
 
         private void editPlaylist() {
@@ -1130,6 +1596,11 @@ public final class MainActivity extends Activity {
     }
 
     @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_MENU) {
+            home.lastInteraction = android.os.SystemClock.uptimeMillis();
+            home.showScreen(2);
+            return true;
+        }
         if (home.handle(keyCode)) return true;
         return super.onKeyDown(keyCode,event);
     }

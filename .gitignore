@@ -1,3 +1,7 @@
 /build/
 /*.png
 /*.mp4
+
+# signing key never goes to git
+signing/*.keystore
+signing/*.jks
