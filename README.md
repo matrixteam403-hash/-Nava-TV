@@ -46,7 +46,7 @@ android-14/zipalign
 r8.jar
 ```
 
-The `android-14` directory name comes from the Linux Build Tools archive. Run `./build.sh` to produce `build/nava-tv.apk`. The build generates a local signing key in `build/nava.keystore` on first use. Keep that key for future updates to your installation. A locally built APK uses your own signing key and cannot update a release signed with a different key.
+The `android-14` directory name comes from the Linux Build Tools archive. Run `./build.sh` to produce `build/nava-tv.apk`. The build generates a local signing key in `signing/nava.keystore` on first use (a legacy `build/nava.keystore` is migrated automatically). Keep that key for future updates to your installation. A locally built APK uses your own signing key and cannot update a release signed with a different key.
 
 ## License
 

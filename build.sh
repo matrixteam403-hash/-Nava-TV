@@ -22,15 +22,17 @@ tools="$(dirname "${build_tools[0]}")"
 # stable signing key — created once, reused for every release
 keystore="${NAVA_KEYSTORE:-signing/nava.keystore}"
 mkdir -p "$(dirname "$keystore")"
+# migrate a legacy key from build/ FIRST, otherwise we would generate a new key and
+# break update compatibility for everyone who already installed a build
+if [ ! -f "$keystore" ] && [ -f build/nava.keystore ]; then
+  cp build/nava.keystore "$keystore"
+  printf '%s\n' "Migrated legacy signing key build/nava.keystore -> $keystore" >&2
+fi
 if [ ! -f "$keystore" ]; then
   "$jdk/keytool" -genkeypair -keystore "$keystore" -storepass android -keypass android \
     -alias nava -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Nava TV'
   printf '%s\n' "Generated a NEW signing key at $keystore" \
     "Back it up now — future updates MUST be signed with this exact key." >&2
-fi
-# migrate a legacy key from build/ so existing installs keep updating
-if [ ! -f "$keystore" ] && [ -f build/nava.keystore ]; then
-  cp build/nava.keystore "$keystore"
 fi
 
 rm -rf build/classes build/dex

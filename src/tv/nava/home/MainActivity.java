@@ -43,6 +43,24 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private static final int IMMERSIVE_UI =
+            View.SYSTEM_UI_FLAG_FULLSCREEN
+            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+
+    private void applyImmersiveMode() {
+        getWindow().getDecorView().setSystemUiVisibility(IMMERSIVE_UI);
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // System bars can come back after a dialog/app switch; re-assert full screen.
+        if (hasFocus) applyImmersiveMode();
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("nava", MODE_PRIVATE);
@@ -51,7 +69,7 @@ public final class MainActivity extends Activity {
         }
         home = new Home();
         setContentView(home);
-        getWindow().getDecorView().setSystemUiVisibility(5894);
+        applyImmersiveMode();
     }
 
     @Override protected void onResume() {
@@ -72,25 +90,45 @@ public final class MainActivity extends Activity {
                     icon = info.loadIcon(getPackageManager());
                     iconCache.put(pkg, icon);
                 }
-                apps.add(new App(info.loadLabel(getPackageManager()).toString(), pkg, icon, launch, system));
+                CharSequence labelText = info.loadLabel(getPackageManager());
+                String label = labelText == null ? pkg : labelText.toString();
+                apps.add(new App(label, pkg, icon, launch, system));
             }
         }
+        iconCache.keySet().retainAll(seen);
         sortApps();
         home.selected = home.clamp(home.selected, apps.size() - 1);
         home.manageSelected = home.clamp(home.manageSelected, Math.max(0, apps.size() - 1));
         home.storeSelected = home.clamp(home.storeSelected, Math.max(0, apps.size() - 1));
         home.updateAppScroll(false);
+        home.lastInteraction = SystemClock.uptimeMillis();
+        home.versionCache.clear();
+        home.networkLabel = null;
+        home.networkCheckedAt = 0;
+        if (apps.isEmpty()) home.zone = 0;
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        // Never launch a queued app from the background (Android blocks that silently).
+        home.cancelLaunchHome();
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         home.cancelLaunchHome();
         home.showScreen(0);
-        home.zone = 2;
+        home.zone = apps.isEmpty() ? 0 : 2;
         home.action = 0;
         home.row = 2;
         home.key = 0;
         home.result = 0;
+        home.nav = 0;
+        home.quick = 0;
+        home.storeMarket = false;
+        home.manageZone = 0;
+        home.manageAction = 0;
+        home.lastInteraction = SystemClock.uptimeMillis();
         home.invalidate();
     }
 
@@ -106,21 +144,34 @@ public final class MainActivity extends Activity {
         }).thenComparing(app -> app.label, String.CASE_INSENSITIVE_ORDER));
     }
 
-    private void open(Intent intent) {
-        try {
-            startActivity(intent);
-        } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
-            android.widget.Toast.makeText(this, "This action is unavailable on this TV", android.widget.Toast.LENGTH_SHORT).show();
+            private boolean open(Intent intent) {
+            try {
+                startActivity(intent);
+                return true;
+            } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+                // A package-targeted intent fails when that app was removed: retry without the package.
+                if (intent.getPackage() != null) {
+                    try {
+                        startActivity(new Intent(intent).setPackage(null));
+                        return true;
+                    } catch (Throwable stillUnavailable) { /* show the message below */ }
+                }
+                android.widget.Toast.makeText(this, "This action is unavailable on this TV", android.widget.Toast.LENGTH_SHORT).show();
+                return false;
+            }
         }
-    }
 
     private final class Home extends View {
         private static final float APP_PITCH = 117f;
-        private static final int APP_SCROLL_DURATION_MS = 160;
+        private static final int APP_SCROLL_DURATION_MS = 180;
+        private static final int SCREEN_FADE_MS = 240;
+        private static final int NOTICE_FADE_MS = 160;
+        private static final int IDLE_TIMEOUT_MS = 180000;
         private float appScroll;
         private float appScrollTarget;
         private ValueAnimator appScrollAnimator;
-        private final PathInterpolator focusEasing = new PathInterpolator(.23f, 1f, .32f, 1f);
+        private final PathInterpolator focusEasing = new PathInterpolator(.2f, .8f, .25f, 1f);
+        private final PathInterpolator fadeEasing = new PathInterpolator(.4f, 0f, .2f, 1f);
         private final RectF focusFrom = new RectF();
         private final RectF focusTarget = new RectF();
         private final RectF focusBounds = new RectF();
@@ -143,8 +194,9 @@ public final class MainActivity extends Activity {
                 {"1234567890", "ضصثقفغعهخح", "شسیبلاتنمک", "ظطزرذدپوژ", "گچیآأئءؤ "}
         };
         private final String[] keyboardNames = {"EN", "RU", "SYM", "FA"};
+        private final java.util.Map<String, String> versionCache = new java.util.HashMap<>();
         private int manageSelected, manageAction, manageZone;
-        private boolean persianDate = true;
+        private boolean persianDate = prefs.getBoolean("persianDate", true);
         private long lastInteraction = SystemClock.uptimeMillis();
         private final String[] actionNames = {"Open", "Clear cache", "Clear all data", "Force stop", "Uninstall"};
         private final int[] keyboardActionWidths = {79,79,79,126,79,105};
@@ -158,6 +210,7 @@ public final class MainActivity extends Activity {
         private final Runnable volumePoll = this::pollVolume;
 
         private int readVolumePercent() {
+            if (audio == null) return 0;
             int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
             if (max == 0 || audio.isStreamMute(AudioManager.STREAM_MUSIC)) return 0;
             return Math.round(100f * audio.getStreamVolume(AudioManager.STREAM_MUSIC) / max);
@@ -193,10 +246,10 @@ public final class MainActivity extends Activity {
 
         private final Runnable tick = this::refreshClock;
 
-        private static final String VERSION_NAME = "1.4.5";
+        private static final String VERSION_NAME = "1.5.0";
 
         private void refreshClock() {
-            if (screen == 0 && SystemClock.uptimeMillis() - lastInteraction > 180000) {
+            if (screen == 0 && SystemClock.uptimeMillis() - lastInteraction > IDLE_TIMEOUT_MS) {
                 clockReturnScreen = 0;
                 showScreen(4);
             } else {
@@ -206,7 +259,7 @@ public final class MainActivity extends Activity {
         }
         private boolean dark = prefs.getBoolean("dark", false);
         private boolean caps;
-        private int regionIndex = prefs.getInt("region", 0);
+        private int regionIndex = Math.min(2, Math.max(0, prefs.getInt("region", 0)));
         private final String[] regions = {"United States", "United Arab Emirates", "United Kingdom"};
         private String playlist = prefs.getString("playlist", "");
         private int selected, zone = 2, nav, action, screen, quick, row = 2, key, result;
@@ -222,10 +275,11 @@ public final class MainActivity extends Activity {
         private int screenFrom = 0;
         private final long[] pressStarted = new long[2];
         private App pressApp;
-        private static final int APPEARANCE_DURATION_MS = 260;
+        private static final int APPEARANCE_DURATION_MS = 240;
         private Bitmap previousAppearance;
         private long appearanceStarted;
         private String notice = "";
+        private long noticeStarted;
         private int storeSelected;
         private boolean storeMarket;
         private int clockReturnScreen;
@@ -245,16 +299,23 @@ public final class MainActivity extends Activity {
             handler.removeCallbacks(tick);
             handler.post(tick);
             watchVolume();
+            if (!hasFocus()) requestFocus();
         }
 
         @Override protected void onWindowVisibilityChanged(int visibility) {
             super.onWindowVisibilityChanged(visibility);
+            // Stop the 15s tick chain while another app covers the launcher, then restart it.
+            handler.removeCallbacks(tick);
+            if (visibility == VISIBLE) handler.post(tick);
             watchVolume();
         }
 
         @Override protected void onDetachedFromWindow() {
             handler.removeCallbacks(tick);
             handler.removeCallbacks(volumePoll);
+            handler.removeCallbacks(launchTask);
+            pressApp = null;
+            launchIntent = null;
             updateAppScroll(false);
             super.onDetachedFromWindow();
         }
@@ -263,12 +324,31 @@ public final class MainActivity extends Activity {
         private int fg() { return color(dark ? "#F1F1FC" : "#1D202D"); }
         private int secondary() { return color(dark ? "#BCBED9" : "#53576D"); }
         private int accent() { return color(dark ? "#AFB9FF" : "#444EC3"); }
+        // Filled accent (buttons/badges) needs a deeper tone than the ring accent in dark mode.
+        private int accentSolid() { return color(dark ? "#5B63CC" : "#444EC3"); }
+        // One shared sheet colour for Store, Apps and Quick Settings so every page matches.
+        private int surface() { return color(dark ? "#F5282843" : "#F6ECE6F3"); }
+        private int chip() { return color(dark ? "#7034354E" : "#8CFFFFFF"); }
+        private int chipEdge() { return color(dark ? "#3A6E79A6" : "#B8FFFFFF"); }
+        private int hairline() { return color(dark ? "#40FFFFFF" : "#D2FFFFFF"); }
+        private int tint(int base, int alpha) {
+            return Color.argb(alpha, Color.red(base), Color.green(base), Color.blue(base));
+        }
 
         private void rect(float x, float y, float w, float h, float r, int c) {
             paint.setShader(null);
             paint.setAlpha(255);
             paint.setColor(c);
             canvas.drawRoundRect(x, y, x+w, y+h, r, r, paint);
+        }
+
+        /** Like rect(), but keeps the shader already set on the paint (gradients), then clears it. */
+        private void rectShader(float x, float y, float w, float h, float r, int fallback) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setAlpha(255);
+            paint.setColor(fallback);
+            canvas.drawRoundRect(x, y, x+w, y+h, r, r, paint);
+            paint.setShader(null);
         }
 
         private void outline(float x, float y, float w, float h, float r, int c, float width) {
@@ -292,6 +372,21 @@ public final class MainActivity extends Activity {
             paint.setTypeface(face);
             paint.setTextSize(size);
             text(s, x - paint.measureText(s)/2, y, size, c, face);
+        }
+
+        private void right(String s, float xRight, float y, float size, int c, Typeface face) {
+            paint.setTypeface(face);
+            paint.setTextSize(size);
+            text(s, xRight - paint.measureText(s), y, size, c, face);
+        }
+
+        /** Draws at maxSize, shrinking only when the string is wider than maxWidth. */
+        private void fitted(String s, float x, float y, float maxSize, float maxWidth, int c, Typeface face) {
+            paint.setTypeface(face);
+            paint.setTextSize(maxSize);
+            float width = paint.measureText(s);
+            float size = width > maxWidth && width > 0 ? Math.max(18f, maxSize * maxWidth / width) : maxSize;
+            text(s, x, y, size, c, face);
         }
 
         private void focus(float x, float y, float w, float h, float r) {
@@ -329,7 +424,10 @@ public final class MainActivity extends Activity {
             focus(bounds.left, bounds.top, bounds.width(), bounds.height(), radius);
         }
 
-        private App current() { return apps.isEmpty() ? null : apps.get(Math.min(selected, apps.size()-1)); }
+        private App current() {
+            if (apps.isEmpty()) return null;
+            return apps.get(Math.max(0, Math.min(selected, apps.size()-1)));
+        }
         private String jalali() {
             Calendar c = Calendar.getInstance();
             int gy = c.get(Calendar.YEAR), gm = c.get(Calendar.MONTH) + 1, gd = c.get(Calendar.DAY_OF_MONTH);
@@ -347,12 +445,40 @@ public final class MainActivity extends Activity {
             return names[jm] + " " + jd + ", " + jy;
         }
 
-        private String todayLabel(String millisPattern) {
-            return persianDate ? "☀  " + jalali() : "⌁  " + clock(millisPattern);
+        private long jalaliCheckedAt = -1;
+        private String jalaliLabel = "";
+
+        // A UTC-day bucket would keep yesterday's date for hours in +03:30 and similar zones;
+        // a short TTL is timezone-proof and still costs one Calendar per minute, not per frame.
+        private String dateLine(String millisPattern) {
+            if (!persianDate) return clock(millisPattern);
+            long now = System.currentTimeMillis();
+            if (jalaliLabel.isEmpty() || now < jalaliCheckedAt || now - jalaliCheckedAt > 60000L) {
+                jalaliLabel = jalali();
+                jalaliCheckedAt = now;
+            }
+            return jalaliLabel;
         }
 
+        private String todayLabel(String millisPattern) {
+            return "•  " + dateLine(millisPattern);
+        }
+
+        // Formatting on every frame allocates; one cached string per pattern and minute is enough.
+        private final java.util.Map<String, String> clockCache = new java.util.HashMap<>();
+        private long clockMinute = -1;
+
         private String clock(String pattern) {
-            return new SimpleDateFormat(pattern, Locale.US).format(new Date());
+            long minute = System.currentTimeMillis() / 60000L;
+            if (minute != clockMinute) {
+                clockMinute = minute;
+                clockCache.clear();
+            }
+            String cached = clockCache.get(pattern);
+            if (cached != null) return cached;
+            String value = new SimpleDateFormat(pattern, Locale.US).format(new Date());
+            clockCache.put(pattern, value);
+            return value;
         }
 
         @Override protected void onDraw(Canvas target) {
@@ -363,10 +489,13 @@ public final class MainActivity extends Activity {
             target.translate((getWidth()-1100*scale)/2, (getHeight()-619*scale)/2);
             target.scale(scale, scale);
             target.clipRect(0, 0, 1100, 619);
-            long nowDraw = SystemClock.uptimeMillis();
-            boolean leaving = screenFrom != screen && screenFrom != 0 && screenFrom != 4;
-            // 1) backdrop: search blurs the home beneath it, every other screen gets the plain home
-            if (screen == 1 && android.os.Build.VERSION.SDK_INT >= 31 && canvas.isHardwareAccelerated()) {
+            boolean leaving = screenFrom != screen && screenFrom != 0;
+            boolean fadingOut = leaving && ValueAnimator.areAnimatorsEnabled()
+                    && SystemClock.uptimeMillis() - screenStarted < SCREEN_FADE_MS;
+            // 1) backdrop: search blurs the home beneath it, every other screen gets the plain home.
+            //    While search fades out the blur must stay, otherwise the wallpaper pops back sharp.
+            boolean blurredBase = screen == 1 || (fadingOut && screenFrom == 1);
+            if (blurredBase && android.os.Build.VERSION.SDK_INT >= 31 && canvas.isHardwareAccelerated()) {
                 int frameKey = Objects.hash(selected, dark, favorites, regionIndex, apps.size());
                 if (blurred == null || blurKey != frameKey) {
                     blurred = new RenderNode("Search backdrop");
@@ -379,37 +508,45 @@ public final class MainActivity extends Activity {
                     blurKey = frameKey;
                 }
                 canvas.drawRenderNode(blurred);
-            } else if (screen != 4) {
+            } else {
+                // Always draw home underneath: the idle clock crossfades over it instead of
+                // appearing out of a flat window colour.
                 drawHome();
             }
 
-            // 2) outgoing screen fades out under the incoming one (no same-screen overlap)
-            if (leaving && nowDraw - screenStarted > 200 && nowDraw - screenStarted < 400) {
-                float fade = 1 - Math.min(1f, (nowDraw - screenStarted - 200) / 200f);
-                int exitAlpha = Math.round(255 * fade);
-                if (screenFrom == 1) {
-                    rect(0,0,1100,619,0,Color.argb(Math.round(102 * fade), dark ? 13 : 68,
-                            dark ? 16 : 83, dark ? 39 : 103));
-                    canvas.saveLayerAlpha(0, 0, 1100, 619, exitAlpha);
-                    canvas.save(); canvas.translate(0, 13 * (1 - fade)); drawSearch(); canvas.restore();
-                    canvas.restore();
+            // 2) outgoing screen fades out under the incoming one (matched durations = true crossfade)
+            if (fadingOut) {
+                float exit = 1 - progress(screenStarted, SCREEN_FADE_MS, fadeEasing);
+                if (exit > .002f) {
+                    int exitAlpha = Math.round(255 * exit);
+                    if (screenFrom == 1) {
+                        rect(0,0,1100,619,0,Color.argb(Math.round(102 * exit), dark ? 13 : 68,
+                                dark ? 16 : 83, dark ? 39 : 103));
+                        canvas.saveLayerAlpha(0, 0, 1100, 619, exitAlpha);
+                        canvas.save(); canvas.translate(0, -10 * (1 - exit)); drawSearch(); canvas.restore();
+                        canvas.restore();
+                    } else if (screenFrom == 2) {
+                        canvas.saveLayerAlpha(0, 0, 1100, 619, exitAlpha);
+                        canvas.save(); canvas.translate(344 * (1 - exit), 0); drawSettings(); canvas.restore();
+                        canvas.restore();
+                    } else if (screenFrom == 3) {
+                        canvas.saveLayerAlpha(0, 0, 1100, 619, exitAlpha);
+                        canvas.save(); canvas.translate(34 * (1 - exit), 0); drawStore(); canvas.restore();
+                        canvas.restore();
+                    } else if (screenFrom == 5) {
+                        canvas.saveLayerAlpha(0, 0, 1100, 619, exitAlpha);
+                        canvas.save(); canvas.translate(34 * (1 - exit), 0); drawManage(); canvas.restore();
+                        canvas.restore();
+                    } else if (screenFrom == 4) {
+                        canvas.saveLayerAlpha(0, 0, 1100, 619, exitAlpha);
+                        canvas.save(); canvas.translate(0, -16 * (1 - exit)); drawIdleClock(); canvas.restore();
+                        canvas.restore();
+                    }
                 }
-                if (screenFrom == 2) {
-                    canvas.saveLayerAlpha(0, 0, 1100, 619, exitAlpha);
-                    canvas.save(); canvas.translate(344 * (1 - fade), 0); drawSettings(); canvas.restore();
-                    canvas.restore();
-                }
-                if (screenFrom == 3 || screenFrom == 5) {
-                    canvas.saveLayerAlpha(0, 0, 1100, 619, exitAlpha);
-                    canvas.save(); canvas.translate(34 * (1 - fade), 0);
-                    if (screenFrom == 3) drawStore(); else drawManage();
-                    canvas.restore(); canvas.restore();
-                }
-                postInvalidateOnAnimation();
             }
 
             // 3) incoming screen slides and fades in
-            float entrance = progress(screenStarted, 190);
+            float entrance = progress(screenStarted, SCREEN_FADE_MS, fadeEasing);
             int enterAlpha = Math.round(255 * Math.min(1f, entrance));
             if (screen == 1) {
                 rect(0,0,1100,619,0,Color.argb(Math.round(102 * entrance), dark ? 13 : 68,
@@ -445,28 +582,33 @@ public final class MainActivity extends Activity {
 
         private void drawAppearanceTransition() {
             if (previousAppearance == null) return;
-            float elapsed = (SystemClock.uptimeMillis() - appearanceStarted) / (float) APPEARANCE_DURATION_MS;
-            if (elapsed >= 1 || !ValueAnimator.areAnimatorsEnabled()) {
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                previousAppearance = null;
+                return;
+            }
+            float remaining = 1 - progress(appearanceStarted, APPEARANCE_DURATION_MS, fadeEasing);
+            if (remaining <= .002f) {
                 previousAppearance = null;
                 return;
             }
             paint.setShader(null);
             paint.setColor(Color.WHITE);
-            paint.setAlpha(Math.round(255 * (1 - elapsed)));
+            paint.setAlpha(Math.round(255 * remaining));
             canvas.drawBitmap(previousAppearance, 0, 0, paint);
             paint.setAlpha(255);
-            postInvalidateOnAnimation();
         }
 
         private void toggleAppearance() {
-            if (ValueAnimator.areAnimatorsEnabled()) {
+            if (ValueAnimator.areAnimatorsEnabled() && canvas != null) {
                 Bitmap snapshot = Bitmap.createBitmap(1100, 619, Bitmap.Config.ARGB_8888);
                 Canvas savedCanvas = canvas;
-                canvas = new Canvas(snapshot);
-                drawHome();
-                drawSettings();
-                drawAppearanceTransition();
-                canvas = savedCanvas;
+                try {
+                    canvas = new Canvas(snapshot);
+                    drawHome();
+                    drawSettings();
+                } finally {
+                    canvas = savedCanvas;
+                }
                 previousAppearance = snapshot;
                 appearanceStarted = SystemClock.uptimeMillis();
             }
@@ -481,10 +623,14 @@ public final class MainActivity extends Activity {
         }
 
         private float progress(long started, int duration) {
+            return progress(started, duration, focusEasing);
+        }
+
+        private float progress(long started, int duration, android.view.animation.Interpolator easing) {
             if (!ValueAnimator.areAnimatorsEnabled()) return 1;
             float elapsed = Math.min(1f, (SystemClock.uptimeMillis() - started) / (float) duration);
             if (elapsed < 1) postInvalidateOnAnimation();
-            return focusEasing.getInterpolation(elapsed);
+            return easing.getInterpolation(elapsed);
         }
 
         private void showScreen(int next) {
@@ -580,8 +726,7 @@ public final class MainActivity extends Activity {
             paint.setShader(new LinearGradient(337,26,763,62,
                     color(dark ? "#B22A2C4B" : "#76FFFFFF"),
                     color(dark ? "#93232541" : "#47FFFFFF"),Shader.TileMode.CLAMP));
-            rect(337,26,426,36,18,Color.WHITE);
-            paint.setShader(null);
+            rectShader(337,26,426,36,18,Color.WHITE);
             outline(337,26,426,36,18,color(dark ? "#557F8BC5" : "#B0FFFFFF"),1);
             if (zone==0 && screen==0) {
                 RectF active = movingFocus(0,341 + nav*84,30,80,28);
@@ -643,8 +788,12 @@ public final class MainActivity extends Activity {
 
         private void drawHome() {
             background();
-            text(todayLabel("EEE, MMM d"), 908, 48, 11, secondary(), medium);
-            text(clock("HH:mm"), 997, 49, 14, fg(), medium);
+            String time = clock("HH:mm");
+            paint.setTypeface(medium);
+            paint.setTextSize(14);
+            float timeLeft = 1032 - paint.measureText(time);
+            text(time, timeLeft, 48, 14, fg(), medium);
+            right(todayLabel("EEE, MMM d"), timeLeft - 12, 48, 11, secondary(), medium);
             drawNavigation();
             App app = current();
             if (app != null) {
@@ -656,7 +805,7 @@ public final class MainActivity extends Activity {
                 float reveal = outgoingHero == null ? 1 : progress(heroStarted, 220);
                 if (reveal < 1) drawHero(outgoingHero, 1-reveal, -7*reveal);
                 drawHero(app, reveal, 9*(1-reveal));
-                button("▸  Open", 69, 286, 87, 37, true, zone==1 && action==0);
+                button("Open", 69, 286, 87, 37, true, zone==1 && action==0);
                 button(favorites.contains(app.pkg) ? "★  Remove favorite" : "☆  Add to favorites",
                         166, 286, 151, 37, false, zone==1 && action==1);
 
@@ -679,20 +828,23 @@ public final class MainActivity extends Activity {
             }
             if (appFocus != null) {
                 outline(appFocus.left-appScroll, appFocus.top, appFocus.width(), appFocus.height(),
-                        29, color(dark ? "#8FA1FF" : "#4857CB"), 1.5f);
+                        29, accent(), 1.5f);
             }
             canvas.restore();
             long noticeLeft = noticeUntil - SystemClock.uptimeMillis();
             if (noticeLeft > 0 && screen == 0) {
-                int noticeAlpha = Math.round(255 * Math.min(1f, noticeLeft / 300f));
+                float appear = progress(noticeStarted, NOTICE_FADE_MS);
+                float disappear = Math.min(1f, noticeLeft / 300f);
+                int noticeAlpha = Math.round(255 * Math.min(appear, disappear));
+                float lift = 4 * (1 - appear);
                 paint.setTypeface(medium);
                 paint.setTextSize(12);
                 float width = paint.measureText(notice) + 42;
-                canvas.saveLayerAlpha(0, 60, 1100, 110, noticeAlpha);
-                rect(550-width/2, 72, width, 28, 14, color(dark ? "#EA222540" : "#EEFFFFFF"));
-                center(notice, 550, 90, 12, fg(), medium);
+                canvas.saveLayerAlpha(0, 52, 1100, 118, noticeAlpha);
+                rect(550-width/2, 72 - lift, width, 28, 14, color(dark ? "#EA222540" : "#EEFFFFFF"));
+                center(notice, 550, 90 - lift, 12, fg(), medium);
                 canvas.restore();
-                if (noticeLeft < 320) postInvalidateOnAnimation();
+                postInvalidateOnAnimation();
             }
         }
 
@@ -702,7 +854,7 @@ public final class MainActivity extends Activity {
             if (opacity < 1) canvas.saveLayerAlpha(38, 66, 1050, 357, Math.round(255*opacity));
             canvas.translate(0, offset);
             text(category(app), 69, 140, 11, accent(), bold);
-            text(shorten(app.label, 31), 66, 188, 46, fg(), bold);
+            fitted(shorten(app.label, 31), 66, 188, 46, 676, fg(), bold);
             text(regions[regionIndex] + "  •  TV app", 69, 216, 12, secondary(), regular);
             text(description(app), 69, 242, 13, secondary(), regular);
             drawIcon(app, 774, 98, 218, 58);
@@ -711,15 +863,18 @@ public final class MainActivity extends Activity {
         }
 
         private void drawStore() {
-            rect(0,0,1100,619,0,color(dark ? "#EE252642" : "#EAF1F0F9"));
+            rect(0,0,1100,619,0,surface());
             text("Store",69,68,31,fg(),bold);
-            text(apps.size() + " installed apps",166,68,13,secondary(),regular);
+            text(apps.size() + (apps.size()==1 ? " installed app" : " installed apps"),166,68,13,secondary(),regular);
             text("Back to Home",956,66,13,secondary(),medium);
-            if (apps.isEmpty()) return;
+            if (apps.isEmpty()) {
+                text("No apps installed yet",69,320,16,secondary(),regular);
+                return;
+            }
             App app = apps.get(Math.min(storeSelected, apps.size()-1));
             drawIcon(app,69,101,123,31);
             text(category(app),218,130,11,accent(),bold);
-            text(shorten(app.label, 36),216,169,36,fg(),bold);
+            fitted(shorten(app.label, 36),216,169,36,830,fg(),bold);
             text(description(app),218,195,13,secondary(),regular);
             text("Press OK to open",218,220,12,accent(),medium);
             text("Apps",69,269,16,fg(),bold);
@@ -733,15 +888,16 @@ public final class MainActivity extends Activity {
             }
             int position = storeSelected-pageStart;
             if (!storeMarket) drawMovingFocus(6,69 + (position%9)*110,284 + (position/9)*130,90,90,23);
-            rect(69,554,138,34,17,color(dark ? "#593E4868" : "#B0FFFFFF"));
+            rect(69,554,138,34,17,chip());
+            outline(69,554,138,34,17,chipEdge(),1);
             center("Google Play",138,576,12,fg(),medium);
-            if (storeMarket) drawMovingFocus(7,69,554,138,34,17);
+            if (storeMarket) drawMovingFocus(6,69,554,138,34,17);
         }
 
         private void drawIdleClock() {
             background();
             text(clock("HH:mm"), 78, 500, 112, Color.WHITE, regular);
-            text(clock("EEEE, MMMM d"), 84, 548, 21, color("#CFD2EB"), medium);
+            text(dateLine("EEEE, MMMM d"), 84, 548, 21, color("#CFD2EB"), medium);
         }
 
         private String category(App app) {
@@ -760,7 +916,11 @@ public final class MainActivity extends Activity {
         }
 
         private String shorten(String s, int max) {
-            return s.length() > max ? s.substring(0,max-1) + "…" : s;
+            if (s.length() <= max) return s;
+            int end = max - 1;
+            // Never split a surrogate pair (emoji in an app label would render as garbage).
+            if (end > 0 && Character.isHighSurrogate(s.charAt(end - 1))) end--;
+            return s.substring(0, Math.max(0, end)) + "…";
         }
 
         private void drawIcon(App app, float x, float y, float size, float radius) {
@@ -793,27 +953,27 @@ public final class MainActivity extends Activity {
         }
 
         private void button(String label, float x, float y, float w, float h, boolean primary, boolean active) {
-            rect(x,y,w,h,h/2, primary ? fg() : color(dark ? "#7034354E" : "#85FFFFFF"));
-            if (!primary) outline(x,y,w,h,h/2,color(dark ? "#37626D94" : "#B8FFFFFF"),1);
+            rect(x,y,w,h,h/2, primary ? fg() : chip());
+            if (!primary) outline(x,y,w,h,h/2,chipEdge(),1);
             center(label,x+w/2,y+h/2+4,12,primary ? (dark ? color("#202134") : Color.WHITE) : fg(),bold);
             if (active && screen==0) drawMovingFocus(1,x,y,w,h,h/2);
         }
 
+        // Only real label matches: the old filler showed unrelated movie apps under a query
+        // that matched one app, so "net" listed Disney+ as a result.
         private List<App> matches() {
             List<App> found = new ArrayList<>();
-            String term = query.toLowerCase(Locale.ROOT);
-            if (!term.trim().isEmpty()) {
-                for (App app : apps) if (app.label.toLowerCase(Locale.ROOT).contains(term) && found.size()<3) found.add(app);
-                for (App app : apps) {
-                    if (found.size() == 3) break;
-                    if (!found.contains(app) && category(app).equals("MOVIES & TV")) found.add(app);
-                }
+            String term = query.trim().toLowerCase(Locale.ROOT);
+            if (term.isEmpty()) return found;
+            for (App app : apps) {
+                if (found.size() == 3) break;
+                if (app.label.toLowerCase(Locale.ROOT).contains(term)) found.add(app);
             }
             return found;
         }
 
         private void searchPanel(int y, int height) {
-            rect(252,y,596,height,18,color(dark ? "#EB262A45" : "#DCEFF1FA"));
+            rect(252,y,596,height,18,color(dark ? "#EB262A45" : "#DCF2EDF7"));
             outline(252,y,596,height,18,color(dark ? "#526773AA" : "#B8FFFFFF"),1);
         }
 
@@ -838,13 +998,14 @@ public final class MainActivity extends Activity {
             text("R E S U L T S",271,148,8,secondary(),bold);
             List<App> found = matches();
             if (query.trim().isEmpty()) text("Enter an app name or search term",271,181,13,secondary(),regular);
-            if (row==0 && !query.trim().isEmpty()) {
-                RectF selectedResult = movingFocus(3,262,157 + result*48,576,44);
+            int rowCount = Math.min(4, found.size() + (query.trim().isEmpty() ? 0 : 1));
+            if (row==0 && rowCount > 0) {
+                int shown = Math.min(result, rowCount - 1);
+                RectF selectedResult = movingFocus(3,262,157 + shown*48,576,44);
                 rect(selectedResult.left,selectedResult.top,selectedResult.width(),selectedResult.height(),12,
-                        color(dark ? "#53648EDB" : "#C9FFFFFF"));
+                        tint(accent(), dark ? 64 : 46));
                 focus(selectedResult.left,selectedResult.top,selectedResult.width(),selectedResult.height(),12);
             }
-            int rowCount = Math.min(4, found.size() + (query.trim().isEmpty() ? 0 : 1));
             for (int i=0; i<rowCount; i++) {
                 int y=162+i*48;
                 App app=i<found.size()?found.get(i):null;
@@ -861,12 +1022,13 @@ public final class MainActivity extends Activity {
             String mode = keyboardNames[keyboardMode];
             if (caps) mode = mode + "+";
             int letterRows = 4;
-            String[] actions = {"⇧", mode, "<<", "Space", "⌫", "Done"};
+            String[] actions = {"Shift", mode, "<<", "Space", "Del", "Done"};
             for (int r=0; r<letterRows; r++) {
                 int count = Math.min(10, keyboards[keyboardMode][r].length());
                 for (int k=0; k<count; k++) {
                     float x=263+k*58.1f, w=52.5f, y=378+r*41.4f;
                     String label=String.valueOf(keyboards[keyboardMode][r].charAt(k));
+                    if (label.equals(" ")) label="·";
                     if (caps) label=label.toUpperCase(Locale.ROOT);
                     int fill=color(dark ? "#76444E75" : "#DFFFFFFF");
                     rect(x,y,w,36,9,fill);
@@ -886,17 +1048,17 @@ public final class MainActivity extends Activity {
                 float w=row==5 ? keyboardActionWidths[key] : 52.5f;
                 RectF highlight = movingFocus(4,x,378+(row-1)*41.4f,w,36);
                 rect(highlight.left,highlight.top,highlight.width(),highlight.height(),9,
-                        color(dark ? "#665F79FF" : "#664D60DE"));
+                        tint(accent(), dark ? 96 : 72));
                 focus(highlight.left,highlight.top,highlight.width(),highlight.height(),9);
             }
         }
 
         private void drawSearchBadge(App app, int y) {
             if (app==null) {
-                paint.setShader(new LinearGradient(267,y,331,y+34,color("#71DBEA"),color("#2BA4C9"),Shader.TileMode.CLAMP));
-                rect(267,y,64,34,8,Color.WHITE);
-                paint.setShader(null);
-                center("◎",299,y+24,19,Color.WHITE,bold);
+                paint.setShader(new LinearGradient(267,y,331,y+34,accentSolid(),
+                        color(dark ? "#3A4288" : "#2E3499"),Shader.TileMode.CLAMP));
+                rectShader(267,y,64,34,8,accentSolid());
+                center("Web",299,y+22,12,Color.WHITE,bold);
                 return;
             }
             boolean netflix = app.pkg.equals("com.netflix.ninja");
@@ -922,55 +1084,63 @@ public final class MainActivity extends Activity {
             }
         }
 
+        private String networkLabel;
+        private long networkCheckedAt;
+
+        // getNetworkCapabilities() is a binder call; once a second is plenty for a tile label.
         private String networkStatus() {
-            NetworkCapabilities network = connectivity.getNetworkCapabilities(connectivity.getActiveNetwork());
-            if (network == null) return "Disconnected";
-            if (network.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return "Connected";
-            if (network.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return "Ethernet";
-            return "Network settings";
+            long now = SystemClock.uptimeMillis();
+            if (networkLabel != null && now - networkCheckedAt < 1000) return networkLabel;
+            networkCheckedAt = now;
+            if (connectivity == null) return networkLabel = "Network settings";
+            android.net.Network active = connectivity.getActiveNetwork();
+            NetworkCapabilities network = active == null ? null : connectivity.getNetworkCapabilities(active);
+            if (network == null) return networkLabel = "Disconnected";
+            if (network.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return networkLabel = "Connected";
+            if (network.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return networkLabel = "Ethernet";
+            return networkLabel = "Network settings";
         }
 
-        private String[] quickValues(String networkStatus) {
+        private String[] quickValues(String networkStatus, int shownVolume) {
             return new String[]{networkStatus, regions[regionIndex], "System language",
                     dark ? "Dark" : "Light", "Accessibility", "Preview clock",
-                    playlist.isEmpty() ? "Add IPTV URL" : "IPTV configured", volumePercent + "% volume", "Version " + VERSION_NAME, "Power options"};
+                    playlist.isEmpty() ? "Add IPTV URL" : "IPTV configured", shownVolume + "% volume", "Version " + VERSION_NAME, "Power options"};
         }
 
         private void drawSettings() {
-            int panelTint = color(dark ? "#FA282843" : "#F6ECE6F3");
+            int panelTint = surface();
             rect(756,18,319,582,24,panelTint);
             if (!dark) {
                 paint.setShader(new RadialGradient(819,247,200,
                         new int[]{color("#C78DD3F9"),color("#648FCBFE"),Color.TRANSPARENT},
                         new float[]{0,.53f,1},Shader.TileMode.CLAMP));
-                rect(756,18,319,582,24,Color.WHITE);
+                rectShader(756,18,319,582,24,Color.WHITE);
                 paint.setShader(new RadialGradient(1080,390,145,color("#66F7A5CC"),
                         Color.TRANSPARENT,Shader.TileMode.CLAMP));
-                rect(756,18,319,582,24,Color.WHITE);
-                paint.setShader(null);
+                rectShader(756,18,319,582,24,Color.WHITE);
             }
             outline(756,18,319,582,24,color(dark ? "#32FFFFFF" : "#D2FFFFFF"),1);
             text(clock("HH:mm"),777,77,44,fg(),light);
-            text(clock("EEEE, MMMM d"),777,99,12,secondary(),regular);
+            text(dateLine("EEEE, MMMM d"),777,99,12,secondary(),regular);
 
             String status = networkStatus();
             boolean wifi = status.equals("Connected");
             int tileFill = color(dark ? "#68434D6D" : "#A8FFFFFF");
             for (int i=0; i<tiles.length; i++) {
                 rect(777+(i%2)*143,121+(i/2)*64,134,57,15,
-                        i==0 && wifi ? color("#4857CB") : tileFill);
+                        i==0 && wifi ? accentSolid() : tileFill);
             }
             rect(777,455,277,55,15,tileFill);
             RectF highlight = quick==10 ? movingFocus(5,777,455,277,55)
                     : movingFocus(5,777+(quick%2)*143,121+(quick/2)*64,134,57);
 
             float fillPercent = displayedVolume();
-            int percent = volumePercent;
+            int percent = Math.round(fillPercent);
             int track = color(dark ? "#151728" : "#1D202B");
             rect(817,479,182,8,4,track);
             if (fillPercent>0) rect(817,479,182*fillPercent/100f,8,4,color(dark ? "#B1BEFF" : "#F6F7FF"));
 
-            String[] values = quickValues(status);
+            String[] values = quickValues(status, percent);
             for (int i=0; i<tiles.length; i++) {
                 int x=777+(i%2)*143, y=121+(i/2)*64;
                 boolean connectedTile = i==0 && wifi;
@@ -982,12 +1152,10 @@ public final class MainActivity extends Activity {
             }
             drawSettingIcon(7,792,477,fg());
             center(Integer.toString(percent),1033,487,11,fg(),bold);
-            if (!dark) {
-                outline(highlight.left-3,highlight.top-3,highlight.width()+6,highlight.height()+6,
-                        18,color("#4857CB"),1.8f);
-            }
+            outline(highlight.left-2.6f,highlight.top-2.6f,highlight.width()+5.2f,highlight.height()+5.2f,
+                    18,accent(),1.8f);
             outline(highlight.left-.8f,highlight.top-.8f,highlight.width()+1.6f,highlight.height()+1.6f,
-                    16,color(dark ? "#A8FFFFFF" : "#D0FFFFFF"),dark ? 1.5f : 1f);
+                    16,hairline(),1f);
             text(VERSION_NAME,777,576,10,secondary(),regular);
             text("Back to close",982,576,10,secondary(),regular);
         }
@@ -1062,7 +1230,7 @@ public final class MainActivity extends Activity {
         }
 
         private void drawManage() {
-            rect(0,0,1100,619,0,color(dark ? "#EE252642" : "#EAF1F0F9"));
+            rect(0,0,1100,619,0,surface());
             text("Apps",69,68,31,fg(),bold);
             text(apps.size() + " installed",166,68,13,secondary(),regular);
             text("Back to Home",956,66,13,secondary(),medium);
@@ -1073,7 +1241,7 @@ public final class MainActivity extends Activity {
             App app = manageApp();
             drawIcon(app,69,96,118,30);
             text(app.system ? "SYSTEM APP" : category(app),216,120,11,accent(),bold);
-            text(shorten(app.label,30),214,156,32,fg(),bold);
+            fitted(shorten(app.label,30),214,156,32,840,fg(),bold);
             text(description(app),216,180,13,secondary(),regular);
             text(app.pkg + "  ·  v" + appVersion(app.pkg),216,198,10,secondary(),regular);
 
@@ -1081,8 +1249,8 @@ public final class MainActivity extends Activity {
             for (int i=0; i<actionNames.length; i++) {
                 float x=69+i*193, y=236, w=181, h=38;
                 boolean primary=i==0, danger=i==3;
-                rect(x,y,w,h,19, primary ? fg() : color(dark ? "#7034354E" : "#85FFFFFF"));
-                if (!primary) outline(x,y,w,h,19,color(dark ? "#37626D94" : "#B8FFFFFF"),1);
+                rect(x,y,w,h,19, primary ? fg() : chip());
+                if (!primary) outline(x,y,w,h,19,chipEdge(),1);
                 int ink = primary ? (dark ? color("#202134") : Color.WHITE)
                         : app.system && danger ? secondary()
                         : danger ? color(dark ? "#F2A0A6" : "#B23A48")
@@ -1092,7 +1260,7 @@ public final class MainActivity extends Activity {
             if (manageZone==0) drawMovingFocus(11,69+manageAction*193,236,181,38,19);
             text("OK picks the action  ·  DOWN enters the app grid  ·  BACK returns Home",69,296,9,secondary(),regular);
             text("All apps",69,322,16,fg(),bold);
-            text(apps.size()+" apps",129,322,11,secondary(),regular);
+            text(apps.size()+(apps.size()==1?" app":" apps"),129,322,11,secondary(),regular);
             int pageStart=(manageSelected/18)*18;
             for (int i=pageStart;i<Math.min(apps.size(),pageStart+18);i++) {
                 int position=i-pageStart;
@@ -1102,7 +1270,7 @@ public final class MainActivity extends Activity {
             }
             if (manageZone==1) {
                 int position=manageSelected-pageStart;
-                drawMovingFocus(12,69+(position%9)*110,334+(position/9)*130,90,90,23);
+                drawMovingFocus(11,69+(position%9)*110,334+(position/9)*130,90,90,23);
             }
         }
 
@@ -1148,11 +1316,14 @@ public final class MainActivity extends Activity {
                 else if(screen==2) settingsKey(x,y,ok);
                 else if(screen==3) {
                     if (ok && storeMarket) {
-                        open(new Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=video&c=apps")));
+                        // Cheap TVs often have no Play Store app; fall back to the web store.
+                        if (!open(new Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=video&c=apps")))) {
+                            open(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps")));
+                        }
                     } else if (ok && !apps.isEmpty()) {
-                        openApp(apps.get(storeSelected));
+                        openApp(apps.get(Math.min(storeSelected, apps.size()-1)));
                     } else if (storeMarket) {
-                        if (y < 0) storeMarket = false;
+                        if (y < 0 || x != 0) storeMarket = false;
                     } else if (y > 0 && storeSelected + 9 >= apps.size()) {
                         storeMarket = true;
                     } else {
@@ -1268,11 +1439,15 @@ public final class MainActivity extends Activity {
         }
 
         private String appVersion(String pkg) {
+            String cached = versionCache.get(pkg);
+            if (cached != null) return cached;
+            String version = "?";
             try {
-                return getPackageManager().getPackageInfo(pkg, 0).versionName;
-            } catch (Throwable unknown) {
-                return "?";
-            }
+                String name = getPackageManager().getPackageInfo(pkg, 0).versionName;
+                if (name != null && !name.isEmpty()) version = name;
+            } catch (Throwable unknown) { /* keep the placeholder */ }
+            if (!"?".equals(version)) versionCache.put(pkg, version);
+            return version;
         }
 
         private void confirmUninstall(App app) {
@@ -1287,11 +1462,11 @@ public final class MainActivity extends Activity {
             try {
                 startActivity(new Intent(Intent.ACTION_UNINSTALL_PACKAGE, Uri.parse("package:" + app.pkg))
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            } catch (android.content.ActivityNotFoundException hidden) {
+            } catch (Throwable hidden) {
                 try {
                     startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             Uri.parse("package:" + app.pkg)));
-                } catch (android.content.ActivityNotFoundException unavailable) {
+                } catch (Throwable unavailable) {
                     toast("Uninstall is not available on this TV");
                 }
             }
@@ -1335,8 +1510,12 @@ public final class MainActivity extends Activity {
 
         private void homeKey(int x,int y,boolean ok) {
             if(y!=0) {
-                zone=clamp(zone+y,2);
-                if(zone==1) action=0;
+                // With no apps there is no button row or app row: keep focus on the tabs
+                if (apps.isEmpty()) zone = 0;
+                else {
+                    zone=clamp(zone+y,2);
+                    if(zone==1) action=0;
+                }
             }
             if(x!=0) {
                 if(zone==0) nav=clamp(nav+x,4);
@@ -1349,9 +1528,9 @@ public final class MainActivity extends Activity {
             if(!ok) return;
             App app=current();
             if(zone==0) {
-                if(nav==0) zone=2;
+                if(nav==0) zone = apps.isEmpty() ? 0 : 2;
                 if(nav==1) { storeSelected=selected; storeMarket=false; showScreen(3); }
-                if(nav==2) { showScreen(1); row=2; key=0; }
+                if(nav==2) { showScreen(1); row=2; key=0; result=0; }
                 if(nav==3) { showScreen(2); quick=0; }
                 if(nav==4) { manageSelected=selected; manageAction=0; manageZone=0; showScreen(5); }
             } else if(app!=null) {
@@ -1360,12 +1539,13 @@ public final class MainActivity extends Activity {
                     boolean added = !favorites.remove(app.pkg);
                     if (added) favorites.add(0,app.pkg);
                     notice = app.label + (added ? " added to favorites" : " removed from favorites");
-                    noticeUntil = SystemClock.uptimeMillis() + 2200;
+                    noticeStarted = SystemClock.uptimeMillis();
+                    noticeUntil = noticeStarted + 2200;
                     handler.postDelayed(this::invalidate, 2200);
                     prefs.edit().putString("favorites",String.join(",",favorites)).apply();
                     sortApps();
-                    selected=apps.indexOf(app);
-                    updateAppScroll(false);
+                    selected=Math.max(0, apps.indexOf(app));
+                    updateAppScroll(true);
                 }
             }
         }
@@ -1396,6 +1576,7 @@ public final class MainActivity extends Activity {
                     if (y==-1) { row=4; key = clamp(key, rowKeyMax()); }
                 }
             }
+            if (row>=1) key = clamp(key, rowKeyMax());
             if (x!=0) key = clamp(key+x, rowKeyMax());
             if(!ok) return;
             if (row==-1) {
@@ -1439,7 +1620,7 @@ public final class MainActivity extends Activity {
         private void settingsKey(int x,int y,boolean ok) {
             if(y!=0) quick=clamp(quick+2*y,10);
             if(x!=0 && quick==10) {
-                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,x,0);
+                if (audio != null) audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,x,0);
                 updateVolume();
             }
             else if(x!=0) quick=(quick/2)*2+clamp(quick%2+x,1);
@@ -1477,6 +1658,7 @@ public final class MainActivity extends Activity {
                                     (dialog, choice) -> {
                                         if (choice == 1) {
                                             persianDate = !persianDate;
+                                            prefs.edit().putBoolean("persianDate", persianDate).apply();
                                             invalidate();
                                         }
                                     }).show();
@@ -1583,9 +1765,14 @@ public final class MainActivity extends Activity {
             new AlertDialog.Builder(MainActivity.this).setTitle("IPTV playlist").setView(field)
                     .setNegativeButton("Cancel",null).setPositiveButton("Save",(dialog,which)-> {
                         String value=field.getText().toString().trim();
-                        String scheme=Uri.parse(value).getScheme();
-                        if(!value.isEmpty() && !("https".equals(scheme) || "http".equals(scheme))) {
-                            android.widget.Toast.makeText(MainActivity.this,"Enter an HTTP or HTTPS URL",android.widget.Toast.LENGTH_SHORT).show();
+                        // A pasted host without a scheme is the common case; complete it.
+                        if (!value.isEmpty() && !value.matches("(?i)^[a-z][a-z0-9+.-]*://.*")) {
+                            value = "https://" + value;
+                        }
+                        Uri parsed=Uri.parse(value);
+                        String scheme=parsed.getScheme();
+                        if(!value.isEmpty() && (!("https".equals(scheme) || "http".equals(scheme)) || parsed.getHost()==null)) {
+                            android.widget.Toast.makeText(MainActivity.this,"Enter a full HTTP or HTTPS URL",android.widget.Toast.LENGTH_SHORT).show();
                             return;
                         }
                         playlist=value;
@@ -1598,6 +1785,7 @@ public final class MainActivity extends Activity {
     @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_MENU) {
             home.lastInteraction = android.os.SystemClock.uptimeMillis();
+            home.quick = 0;
             home.showScreen(2);
             return true;
         }
