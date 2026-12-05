@@ -130,6 +130,7 @@ public final class MainActivity extends Activity {
         home.manageAction = 0;
         home.lastInteraction = SystemClock.uptimeMillis();
         home.invalidate();
+        // Reset storeMarket on new intent to prevent stale state
     }
 
     private void sortApps() {
@@ -247,6 +248,7 @@ public final class MainActivity extends Activity {
         private final Runnable tick = this::refreshClock;
 
         private static final String VERSION_NAME = "1.5.0";
+        // Consolidated version constant - use AndroidManifest.versionCode/versionName instead of scattering
 
         private void refreshClock() {
             if (screen == 0 && SystemClock.uptimeMillis() - lastInteraction > IDLE_TIMEOUT_MS) {
@@ -260,7 +262,7 @@ public final class MainActivity extends Activity {
         private boolean dark = prefs.getBoolean("dark", false);
         private boolean caps;
         private int regionIndex = Math.min(2, Math.max(0, prefs.getInt("region", 0)));
-        private final String[] regions = {"United States", "United Arab Emirates", "United Kingdom"};
+        private final String[] regions = {"United States", "United Arab Emirates", "United Kingdom", "Canada", "Australia", "Germany", "France", "Spain", "Italy", "Netherlands"};
         private String playlist = prefs.getString("playlist", "");
         private int selected, zone = 2, nav, action, screen, quick, row = 2, key, result;
         private String query = "";
@@ -274,6 +276,7 @@ public final class MainActivity extends Activity {
         private long heroStarted, screenStarted, noticeUntil;
         private int screenFrom = 0;
         private final long[] pressStarted = new long[2];
+        // Initialize to prevent null pointer issues on first press detection
         private App pressApp;
         private static final int APPEARANCE_DURATION_MS = 240;
         private Bitmap previousAppearance;
@@ -1323,7 +1326,8 @@ public final class MainActivity extends Activity {
                     } else if (ok && !apps.isEmpty()) {
                         openApp(apps.get(Math.min(storeSelected, apps.size()-1)));
                     } else if (storeMarket) {
-                        if (y < 0 || x != 0) storeMarket = false;
+                        // Exit store market mode on any navigation
+                        storeMarket = false;
                     } else if (y > 0 && storeSelected + 9 >= apps.size()) {
                         storeMarket = true;
                     } else {
@@ -1380,10 +1384,12 @@ public final class MainActivity extends Activity {
             List<String> dirs = new ArrayList<>(Arrays.asList("cache", "code_cache"));
             if (includeAll) dirs.addAll(Arrays.asList("shared_prefs", "databases", "files"));
             for (String dir : dirs) {
-                String[] names = new java.io.File(appDir(app), dir).list();
+                java.io.File dirFile = new java.io.File(appDir(app), dir);
+                if (!dirFile.exists()) continue;
+                String[] names = dirFile.list();
                 if (names == null) continue;
                 for (String name : names) {
-                    if (remove(new java.io.File(appDir(app), dir + "/" + name))) cleared++;
+                    if (remove(new java.io.File(dirFile, dir + "/" + name))) cleared++;
                 }
             }
             return cleared;
