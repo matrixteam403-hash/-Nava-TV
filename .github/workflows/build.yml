@@ -1,0 +1,56 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build APK (build.sh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
+
+      - name: Assemble expected SDK layout for build.sh
+        run: |
+          sdk="$RUNNER_TEMP/nava-sdk"
+          mkdir -p "$sdk/android-34"
+          # build.sh expects: $sdk/jdk-*/bin, $sdk/android-*/android.jar, aapt2, zipalign, apksigner, r8.jar
+          ln -s "$JAVA_HOME" "$sdk/jdk-17"
+          ln -s "$ANDROID_HOME/platforms/android-34/android.jar" "$sdk/android-34/android.jar"
+          ln -s "$ANDROID_HOME/build-tools/34.0.0/aapt2" "$sdk/android-34/aapt2"
+          ln -s "$ANDROID_HOME/build-tools/34.0.0/zipalign" "$sdk/android-34/zipalign"
+          ln -s "$ANDROID_HOME/build-tools/34.0.0/apksigner" "$sdk/android-34/apksigner"
+          curl -sSL -o "$sdk/r8.jar" \
+            "https://repo1.maven.org/maven2/com/android/tools/r8/8.2.47/r8-8.2.47.jar"
+          echo "NAVA_BUILD_TOOLS=$sdk" >> "$GITHUB_ENV"
+
+      - name: Build APK
+        run: ./build.sh
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nava-tv-unsigned-key-apk
+          path: build/nava-tv.apk
+          if-no-files-found: error
