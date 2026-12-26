@@ -41,8 +41,16 @@ jobs:
           ln -s "$ANDROID_HOME/build-tools/34.0.0/aapt2" "$sdk/android-34/aapt2"
           ln -s "$ANDROID_HOME/build-tools/34.0.0/zipalign" "$sdk/android-34/zipalign"
           ln -s "$ANDROID_HOME/build-tools/34.0.0/apksigner" "$sdk/android-34/apksigner"
-          curl -sSL -o "$sdk/r8.jar" \
-            "https://repo1.maven.org/maven2/com/android/tools/r8/8.2.47/r8-8.2.47.jar"
+          # Download r8.jar with retry
+          set -e
+          for i in 1 2 3; do
+            if curl -sSL -o "$sdk/r8.jar" "https://repo1.maven.org/maven2/com/android/tools/r8/8.2.47/r8-8.2.47.jar"; then
+              break
+            else
+              echo "Attempt $i failed, retrying..."
+              sleep 2
+            fi
+          done
           echo "NAVA_BUILD_TOOLS=$sdk" >> "$GITHUB_ENV"
 
       - name: Build APK
