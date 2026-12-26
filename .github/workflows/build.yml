@@ -44,7 +44,7 @@ jobs:
           # Download r8.jar with retry
           set -e
           for i in 1 2 3; do
-            if curl -sSL -o "$sdk/r8.jar" "https://repo1.maven.org/maven2/com/android/tools/r8/8.2.47/r8-8.2.47.jar"; then
+            if curl -sSL -o "$sdk/r8.jar" "https://dl.google.com/dl/android/maven2/com/android/tools/r8/8.2.47/r8-8.2.47.jar"; then
               break
             else
               echo "Attempt $i failed, retrying..."
