@@ -12,10 +12,10 @@ Nava TV is a remote-first Android TV Home launcher. It includes an installed-app
 
 ## Install
 
-Download `nava-tv.apk` from [GitHub Releases](https://github.com/aboodmohd/-Nava-TV/releases). The APK supports Android 8.0 and newer. With ADB connected to your TV, run:
+Download the latest `nava-tv-<version>.apk` (currently `nava-tv-1.5.0.apk`) from [GitHub Releases](https://github.com/matrixteam403-hash/-Nava-TV/releases). The APK supports Android 8.0 and newer. With ADB connected to your TV, run:
 
 ```sh
-adb install -r nava-tv.apk
+adb install -r nava-tv-1.5.0.apk
 adb shell cmd package set-home-activity --user 0 tv.nava.home/.MainActivity
 ```
 
