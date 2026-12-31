@@ -41,24 +41,36 @@ jobs:
           ln -s "$ANDROID_HOME/build-tools/34.0.0/aapt2" "$sdk/android-34/aapt2"
           ln -s "$ANDROID_HOME/build-tools/34.0.0/zipalign" "$sdk/android-34/zipalign"
           ln -s "$ANDROID_HOME/build-tools/34.0.0/apksigner" "$sdk/android-34/apksigner"
-          # Download r8.jar with retry
+          # Download r8.jar with retry. --fail makes HTTP errors (404 etc.) fail
+          # instead of silently saving an error page as r8.jar, and the zip check
+          # verifies we really got a jar before the build starts.
           set -e
+          ok=""
           for i in 1 2 3; do
-            if curl -sSL -o "$sdk/r8.jar" "https://dl.google.com/dl/android/maven2/com/android/tools/r8/8.2.47/r8-8.2.47.jar"; then
+            if curl -fsSL --retry 3 -o "$sdk/r8.jar" "https://dl.google.com/dl/android/maven2/com/android/tools/r8/8.2.47/r8-8.2.47.jar" \
+               && python3 -c "import sys,zipfile; sys.exit(0 if zipfile.is_zipfile(sys.argv[1]) else 1)" "$sdk/r8.jar"; then
+              ok=1
               break
             else
               echo "Attempt $i failed, retrying..."
               sleep 2
             fi
           done
+          if [ -z "$ok" ]; then
+            echo "ERROR: could not download a valid r8.jar" >&2
+            exit 1
+          fi
           echo "NAVA_BUILD_TOOLS=$sdk" >> "$GITHUB_ENV"
 
       - name: Build APK
         run: ./build.sh
 
-      - name: Upload APK artifact
+      # CI has no release keystore secret, so this APK is signed with a fresh
+      # throwaway key: it is a TEST build only and cannot update an installed
+      # Nava TV signed with the release key. Never attach it to a release.
+      - name: Upload APK artifact (test build, not updatable)
         uses: actions/upload-artifact@v4
         with:
-          name: nava-tv-unsigned-key-apk
+          name: nava-tv-test-apk-not-updatable
           path: build/nava-tv.apk
           if-no-files-found: error

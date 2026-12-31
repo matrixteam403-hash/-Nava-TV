@@ -5,3 +5,6 @@
 # signing key never goes to git
 signing/*.keystore
 signing/*.jks
+
+# downloaded build tools must never be committed (a failed curl once committed 404 pages as jars)
+/*.jar

@@ -14,6 +14,7 @@ import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.KeyEvent;
@@ -25,6 +26,7 @@ import java.util.*;
 public final class MainActivity extends Activity {
     private final List<App> apps = new ArrayList<>();
     private final java.util.Map<String, Drawable> iconCache = new java.util.HashMap<>();
+    private final java.util.Map<String, String> labelCache = new java.util.HashMap<>();
     private final List<String> favorites = new ArrayList<>();
     private SharedPreferences prefs;
     private Home home;
@@ -65,7 +67,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         prefs = getSharedPreferences("nava", MODE_PRIVATE);
         for (String pkg : prefs.getString("favorites", "").split(",")) {
-            if (!pkg.isEmpty()) favorites.add(pkg);
+            if (!pkg.isEmpty() && !favorites.contains(pkg)) favorites.add(pkg);
         }
         home = new Home();
         setContentView(home);
@@ -90,12 +92,17 @@ public final class MainActivity extends Activity {
                     icon = info.loadIcon(getPackageManager());
                     iconCache.put(pkg, icon);
                 }
-                CharSequence labelText = info.loadLabel(getPackageManager());
-                String label = labelText == null ? pkg : labelText.toString();
+                String label = labelCache.get(pkg);
+                if (label == null) {
+                    CharSequence labelText = info.loadLabel(getPackageManager());
+                    label = labelText == null ? pkg : labelText.toString();
+                    labelCache.put(pkg, label);
+                }
                 apps.add(new App(label, pkg, icon, launch, system));
             }
         }
         iconCache.keySet().retainAll(seen);
+        labelCache.keySet().retainAll(seen);
         sortApps();
         home.selected = home.clamp(home.selected, apps.size() - 1);
         home.manageSelected = home.clamp(home.manageSelected, Math.max(0, apps.size() - 1));
@@ -137,11 +144,11 @@ public final class MainActivity extends Activity {
                 "com.amazon.amazonvideo.livingroom", "com.disney.disneyplus", "com.wbd.stream",
                 "com.peacocktv.peacockandroid", "com.cbs.ott", "com.apple.atve.androidtv.appletv",
                 "com.google.android.youtube.tv");
-        apps.sort(Comparator.comparingInt((App app) -> {
-            int f = favorites.indexOf(app.pkg);
-            int p = preferred.indexOf(app.pkg);
-            return f >= 0 ? f : p >= 0 ? 100 + p : 200;
-        }).thenComparing(app -> app.label, String.CASE_INSENSITIVE_ORDER));
+        Map<String, Integer> rank = new HashMap<>();
+        for (int i = 0; i < favorites.size(); i++) rank.put(favorites.get(i), i);
+        for (int i = 0; i < preferred.size(); i++) rank.putIfAbsent(preferred.get(i), 100 + i);
+        apps.sort(Comparator.comparingInt((App app) -> rank.getOrDefault(app.pkg, 200))
+                .thenComparing(app -> app.label, String.CASE_INSENSITIVE_ORDER));
     }
 
             private boolean open(Intent intent) {
@@ -178,7 +185,7 @@ public final class MainActivity extends Activity {
         private int focusGroup = -1;
         private long focusStarted;
         private final Paint paint = new Paint(3);
-        private final Handler handler = new Handler();
+        private final Handler handler = new Handler(Looper.getMainLooper());
         private final Typeface regular = Typeface.create("sans-serif", Typeface.NORMAL);
         private final Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
         private final Typeface bold = Typeface.create("sans-serif", Typeface.BOLD);
@@ -1366,27 +1373,37 @@ public final class MainActivity extends Activity {
         }
 
         private void clearCache(App app) {
-            if (wipe(app, false) > 0) toast("Cache cleared for " + app.label);
+            int[] result = wipe(app, false);
+            if (result[0] > 0 && result[1] == 0) toast("Cache cleared for " + app.label);
+            else if (result[0] > 0) toast("Cache partly cleared for " + app.label);
             else storageFallback(app, "cache");
         }
 
         private void clearAllData(App app) {
-            if (wipe(app, true) > 0) toast("Data cleared for " + app.label);
-            else storageFallback(app, "data");
+            new AlertDialog.Builder(MainActivity.this)
+                    .setTitle("Clear all data for " + app.label + "?")
+                    .setMessage("Settings, accounts and saved files of this app will be removed from this TV. This cannot be undone.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Clear data", (dialog, which) -> {
+                        int[] result = wipe(app, true);
+                        if (result[0] > 0 && result[1] == 0) toast("Data cleared for " + app.label);
+                        else if (result[0] > 0) toast("Data partly cleared for " + app.label);
+                        else storageFallback(app, "data");
+                    }).show();
         }
 
-        private int wipe(App app, boolean includeAll) {
-            int cleared = 0;
+        // Returns {deleted, failed} counts, deleting recursively so nested
+        // cache/database directories are actually removed, not just top-level files.
+        private int[] wipe(App app, boolean includeAll) {
+            int[] result = new int[2];
             List<String> dirs = new ArrayList<>(Arrays.asList("cache", "code_cache"));
             if (includeAll) dirs.addAll(Arrays.asList("shared_prefs", "databases", "files"));
             for (String dir : dirs) {
-                String[] names = new java.io.File(appDir(app), dir).list();
-                if (names == null) continue;
-                for (String name : names) {
-                    if (remove(new java.io.File(appDir(app), dir + "/" + name))) cleared++;
-                }
+                java.io.File[] children = new java.io.File(appDir(app), dir).listFiles();
+                if (children == null) continue;
+                for (java.io.File child : children) remove(child, result);
             }
-            return cleared;
+            return result;
         }
 
         private void storageFallback(App app, String what) {
@@ -1405,11 +1422,16 @@ public final class MainActivity extends Activity {
                     }).show();
         }
 
-        private boolean remove(java.io.File file) {
+        private void remove(java.io.File file, int[] result) {
+            java.io.File[] children = file.isDirectory() ? file.listFiles() : null;
+            if (children != null) {
+                for (java.io.File child : children) remove(child, result);
+            }
             try {
-                return file.delete();
+                if (file.delete()) result[0]++;
+                else result[1]++;
             } catch (Throwable denied) {
-                return false;
+                result[1]++;
             }
         }
 

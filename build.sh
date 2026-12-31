@@ -31,8 +31,18 @@ fi
 if [ ! -f "$keystore" ]; then
   "$jdk/keytool" -genkeypair -keystore "$keystore" -storepass android -keypass android \
     -alias nava -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Nava TV'
-  printf '%s\n' "Generated a NEW signing key at $keystore" \
-    "Back it up now — future updates MUST be signed with this exact key." >&2
+  printf '%s\n' "WARNING: generated a NEW signing key at $keystore" \
+    "This APK CANNOT update an installed Nava TV signed with a different key." \
+    "Back this key up now — future updates MUST be signed with this exact key." >&2
+fi
+
+# VERSION_NAME is duplicated in MainActivity.java and AndroidManifest.xml; fail
+# loudly instead of shipping an APK whose About screen disagrees with its version.
+manifest_version="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml | head -n1)"
+java_version="$(sed -n 's/.*VERSION_NAME = "\([^"]*\)".*/\1/p' src/tv/nava/home/MainActivity.java | head -n1)"
+if [ -z "$manifest_version" ] || [ "$manifest_version" != "$java_version" ]; then
+  printf '%s\n' "ERROR: version mismatch: AndroidManifest.xml=$manifest_version MainActivity.java=$java_version" >&2
+  exit 1
 fi
 
 rm -rf build/classes build/dex
