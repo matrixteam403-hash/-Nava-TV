@@ -1,5 +1,7 @@
 # Nava TV
 
+[![Download APK](https://img.shields.io/badge/Download-APK-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/matrixteam403-hash/-Nava-TV/releases/latest) [![Telegram](https://img.shields.io/badge/Telegram-matrixteam403-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/matrixteam403) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
+
 Nava TV is a remote-first Android TV Home launcher. It includes an installed-app catalog, favorites, an on-screen search keyboard with an English, Russian, and **Persian** layout, light and dark appearance, a Quick Settings panel with live volume feedback and an in-launcher volume bar, and an **Apps** screen for opening, clearing, or uninstalling installed apps.
 
 ## Screenshots
