@@ -27,6 +27,12 @@ Tested on an **Expressluck StarSat 4K TV running Android TV 14** with a D-pad re
 
 Nava TV is a standalone launcher built after setting up [CleanYourTV](https://github.com/Gathin23/cleanyourtv) on the StarSat. It leaves app packages and debloating to the TV owner.
 
+## Troubleshooting
+
+- **Install fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`:** the installed copy was signed with a different key (for example a local or CI build). Remove it with `adb uninstall tv.nava.home`, then install the release APK again. Favorites and settings are stored in app preferences and are cleared by the uninstall.
+- **Home does not open Nava TV:** some firmware ignores `set-home-activity`. Install a fresh copy, press Home, and pick Nava TV as the default launcher if the system asks. The manifest declares the standard `HOME` and `LEANBACK_LAUNCHER` intent filters, so the TV's launcher chooser should list it.
+- **Android version:** the manifest sets `minSdkVersion` 26 (Android 8.0) and `targetSdkVersion` 34.
+
 ## Permissions and privacy
 
 - `ACCESS_NETWORK_STATE` lets Quick Settings show whether the TV is connected by Wi-Fi or Ethernet.
